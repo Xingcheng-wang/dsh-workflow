@@ -1,0 +1,96 @@
+{
+  "name": "dsh-trade-flow",
+  "version": "0.1.0",
+  "description": "Visual workflow studio for DeepSeek Harness — sources, control, actions, data and logistics.",
+  "type": "module",
+  "main": "lib/index.js",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "workflow",
+    "workflow-engine",
+    "node-graph",
+    "business-process",
+    "automation",
+    "logistics",
+    "china-korea"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Xingcheng-wang/dsh-workflow.git"
+  },
+  "homepage": "https://github.com/Xingcheng-wang/dsh-workflow#readme",
+  "bugs": {
+    "url": "https://github.com/Xingcheng-wang/dsh-workflow/issues"
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "assets",
+    "scripts",
+    "cordis.patch.yml",
+    "src",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": false
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.3-alpha.4 <0.3.0"
+  },
+  "scripts": {
+    "build:host": "tsc -p tsconfig.host.json",
+    "build:client": "esbuild src/client/index.tsx --bundle --format=cjs --platform=browser --jsx=automatic --outfile=lib/client.raw.js --external:react --external:react/jsx-runtime --external:react-dom --external:react-dom/client --external:@deepseek-ai/cordis --external:zod --external:@deepseek-ai/dsh-client-store --external:@deepseek-ai/dsh-client-ui-slots --external:@deepseek-ai/dsh-client-ui-primitives --external:@deepseek-ai/dsh-client-ui-dockkit --external:@tanstack/react-virtual && esbuild src/client/page.css --bundle --outfile=lib/client.css && node build/wrap-client.mjs",
+    "build:map": "node scripts/build-map.mjs",
+    "build:sea-routes": "tsx scripts/build-sea-routes.ts",
+    "build": "npm run build:host && npm run build:client",
+    "test": "vitest run",
+    "typecheck:host": "tsc -p tsconfig.host.json --noEmit",
+    "typecheck:test": "tsc -p tsconfig.test.json",
+    "typecheck:client": "tsc -p tsconfig.client.json",
+    "check:host": "tsc -p tsconfig.host.json --noEmit && tsc -p tsconfig.test.json && vitest run && tsc -p tsconfig.host.json",
+    "check:client": "tsc -p tsconfig.client.json && vitest run && npm run build:client",
+    "check:all": "npm run check:host && npm run check:client"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-atomic-write": "^0.2.3-alpha.4",
+    "@deepseek-ai/dsh-error": "^0.2.3-alpha.4",
+    "@deepseek-ai/dsh-home-paths": "^0.2.3-alpha.4",
+    "@deepseek-ai/schemastery": "^3.20.0-alpha.3",
+    "@protomaps/basemaps": "^5.7.2",
+    "pmtiles": "^4.5.0",
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+    "@deepseek-ai/dsh-host-webserver": "^0.2.3-alpha.4"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+    "@deepseek-ai/dsh-host-webserver": "^0.2.3-alpha.4",
+    "@types/node": "^22.20.1",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@xyflow/react": "^12.12.1",
+    "esbuild": "^0.25.0",
+    "maplibre-gl": "^5.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "searoute-ts": "^2.3.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

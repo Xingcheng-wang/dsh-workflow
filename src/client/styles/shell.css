@@ -1,0 +1,242 @@
+.tf-topbar {
+  flex: none;
+  min-height: 58px;
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  background: var(--tf-paper);
+  border-bottom: 3px double var(--tf-rule);
+}
+
+.tf-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.tf-brand__mark {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--tf-ink);
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: calc(13px * var(--tf-font-scale, 1));
+  letter-spacing: 0.08em;
+}
+
+.tf-brand__text {
+  min-width: 0;
+}
+
+.tf-brand__name {
+  font-family: "Songti SC", "SimSun", "Noto Serif CJK SC", serif;
+  font-size: calc(16px * var(--tf-font-scale, 1));
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+}
+
+.tf-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 2px;
+  color: var(--tf-muted);
+  font-size: calc(11px * var(--tf-font-scale, 1));
+  white-space: nowrap;
+}
+
+.tf-crumbs__current {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tf-crumbs__sep {
+  opacity: 0.55;
+}
+
+.tf-sync {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tf-muted);
+  font-size: calc(11px * var(--tf-font-scale, 1));
+  white-space: nowrap;
+}
+
+.tf-sync__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tf-moss);
+}
+
+.tf-sync[data-state="connecting"] .tf-sync__dot {
+  background: var(--tf-steel);
+  animation: tf-pulse 1.4s ease-in-out infinite;
+}
+
+.tf-sync[data-state="offline"] .tf-sync__dot {
+  background: var(--tf-oxblood);
+}
+
+@keyframes tf-pulse {
+  50% { opacity: 0.3; }
+}
+
+.tf-topbar__actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tf-segmented {
+  display: flex;
+  border: 1px solid var(--tf-rule-strong);
+}
+
+.tf-segmented button {
+  border: 0;
+  background: transparent;
+  color: var(--tf-muted);
+  padding: 5px 12px;
+  font: inherit;
+  font-size: calc(12px * var(--tf-font-scale, 1));
+  cursor: pointer;
+}
+
+.tf-segmented button + button {
+  border-left: 1px solid var(--tf-rule-strong);
+}
+
+.tf-segmented button[aria-pressed="true"] {
+  background: var(--tf-ink);
+  color: var(--tf-paper);
+}
+
+.tf-icon-button {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--tf-rule-strong);
+  background: transparent;
+  color: var(--tf-ink);
+  cursor: pointer;
+}
+
+.tf-icon-button:hover,
+.tf-button:hover {
+  border-color: var(--tf-oxblood);
+  color: var(--tf-oxblood);
+}
+
+.tf-button {
+  border: 1px solid var(--tf-rule-strong);
+  background: var(--tf-paper);
+  color: var(--tf-ink);
+  padding: 6px 13px;
+  font: inherit;
+  font-size: calc(12px * var(--tf-font-scale, 1));
+  cursor: pointer;
+}
+
+.tf-button--primary {
+  background: var(--tf-oxblood);
+  border-color: var(--tf-oxblood);
+  color: var(--tf-on-accent);
+}
+
+.tf-button--primary:hover {
+  filter: brightness(1.06);
+  color: var(--tf-on-accent);
+}
+
+.tf-button:disabled,
+.tf-icon-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.tf-shell {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr) 352px;
+  animation: tf-crossfade 280ms ease-out;
+}
+
+@container tf (max-width: 1180px) {
+  .tf-shell {
+    grid-template-columns: 204px minmax(0, 1fr) 316px;
+  }
+
+  .tf-topbar {
+    gap: 14px;
+    padding: 0 14px;
+  }
+
+  .tf-crumbs__current {
+    max-width: 140px;
+  }
+}
+
+.tf-state {
+  position: relative;
+  z-index: 1;
+  max-width: 380px;
+  padding: 24px;
+  text-align: center;
+}
+
+.tf-state h2 {
+  margin: 0 0 8px;
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: calc(20px * var(--tf-font-scale, 1));
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.tf-state p {
+  margin: 0 0 16px;
+  color: var(--tf-muted);
+}
+
+.tf-state--small {
+  max-width: none;
+  padding: 24px 18px;
+  text-align: left;
+}
+
+.tf-state--small h2 {
+  font-size: calc(16px * var(--tf-font-scale, 1));
+}
+
+.tf-state--small p {
+  margin-bottom: 0;
+  font-size: calc(12px * var(--tf-font-scale, 1));
+}
+
+.tf-skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--tf-rule) 25%,
+    transparent 37%,
+    var(--tf-rule) 63%
+  );
+  background-size: 400% 100%;
+  animation: tf-shimmer 1.4s ease infinite;
+  opacity: 0.4;
+}
+
+.tf-state__actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}

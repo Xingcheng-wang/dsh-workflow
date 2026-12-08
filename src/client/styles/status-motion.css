@@ -1,0 +1,358 @@
+.tf-run-pill,
+.tf-step-status,
+.tf-run-stamp,
+.tf-node__run,
+.tf-status,
+.tf-inspector__tab {
+  transition: color 200ms ease, border-color 200ms ease, background-color 200ms ease,
+    opacity 200ms ease;
+}
+
+.tf-run-pill i,
+.tf-step-status i,
+.tf-run-stamp i,
+.tf-node__run i {
+  position: relative;
+  display: inline-block;
+  box-sizing: border-box;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+  transition: background-color 180ms ease, border-color 180ms ease,
+    transform 180ms ease, opacity 180ms ease;
+}
+
+/* Running: a small live orbit instead of a blinking dot. */
+.tf-run-pill--running i,
+.tf-run-stamp--running i,
+.tf-step-status--running i,
+.tf-node__run--running i {
+  width: 8px;
+  height: 8px;
+  border: 1.2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  background: transparent;
+  animation: tf-status-spin 900ms linear infinite;
+}
+
+/* Paused: two quiet bars, breathing rather than blinking. */
+.tf-run-pill--paused i,
+.tf-run-stamp--paused i {
+  width: 7px;
+  height: 8px;
+  border: 0;
+  border-radius: 0;
+  background: linear-gradient(
+    90deg,
+    currentColor 0 2px,
+    transparent 2px 4px,
+    currentColor 4px 6px
+  );
+  animation: tf-status-breathe 2.2s ease-in-out infinite;
+}
+
+/* Waiting for a person or an external event: a beacon. */
+.tf-step-status--awaiting-input i,
+.tf-node__run--awaiting-input i {
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  animation: tf-status-beacon 1.5s ease-out infinite;
+}
+
+/* Succeeded: a drawn check, not a colored dot. */
+.tf-run-pill--completed i,
+.tf-run-stamp--completed i,
+.tf-step-status--succeeded i,
+.tf-node__run--succeeded i {
+  width: 8px;
+  height: 4.5px;
+  border: 0;
+  border-left: 1.4px solid currentColor;
+  border-bottom: 1.4px solid currentColor;
+  border-radius: 0;
+  background: transparent;
+  transform: rotate(-45deg) translateY(-1px);
+  animation: tf-status-check 360ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.tf-run-pill--completed,
+.tf-step-status--succeeded {
+  animation: tf-status-settle 420ms ease-out 1;
+}
+
+/* Failed: a cross with one short shake, then stillness. */
+.tf-run-pill--failed i,
+.tf-run-stamp--failed i,
+.tf-step-status--failed i,
+.tf-node__run--failed i {
+  width: 7px;
+  height: 7px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.tf-run-pill--failed i::before,
+.tf-run-pill--failed i::after,
+.tf-run-stamp--failed i::before,
+.tf-run-stamp--failed i::after,
+.tf-step-status--failed i::before,
+.tf-step-status--failed i::after,
+.tf-node__run--failed i::before,
+.tf-node__run--failed i::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 0;
+  width: 7px;
+  height: 1.2px;
+  background: currentColor;
+}
+
+.tf-run-pill--failed i::before,
+.tf-run-stamp--failed i::before,
+.tf-step-status--failed i::before,
+.tf-node__run--failed i::before {
+  transform: rotate(45deg);
+}
+
+.tf-run-pill--failed i::after,
+.tf-run-stamp--failed i::after,
+.tf-step-status--failed i::after,
+.tf-node__run--failed i::after {
+  transform: rotate(-45deg);
+}
+
+.tf-run-pill--failed,
+.tf-step-status--failed {
+  animation: tf-status-shake 360ms ease-in-out 1;
+}
+
+/* Interrupted: dashed orbit, waiting for a resume. */
+.tf-run-pill--interrupted i,
+.tf-run-stamp--interrupted i {
+  width: 8px;
+  height: 8px;
+  border: 1.2px dashed currentColor;
+  background: transparent;
+  animation: tf-status-breathe 1.8s ease-in-out infinite;
+}
+
+/* Not started and skipped: hollow ring / quiet dash. */
+.tf-run-pill--queued i,
+.tf-step-status--pending i,
+.tf-node__run--pending i {
+  width: 5px;
+  height: 5px;
+  border: 1px solid currentColor;
+  background: transparent;
+}
+
+.tf-run-pill--cancelled i,
+.tf-step-status--skipped i,
+.tf-node__run--skipped i {
+  width: 6px;
+  height: 1px;
+  border-radius: 0;
+  background: currentColor;
+  opacity: 0.55;
+}
+
+/* The save ledger: saved is steady, dirty breathes, saving orbits. */
+.tf-editor-bar__status[data-state] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tf-editor-bar__status[data-state]::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.tf-editor-bar__status[data-state="saved"]::before {
+  background: var(--tf-run-ok);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--tf-run-ok) 18%, transparent);
+}
+
+.tf-editor-bar__status[data-state="dirty"]::before {
+  background: var(--tf-oxblood);
+  animation: tf-status-beacon 1.8s ease-out infinite;
+}
+
+.tf-editor-bar__status[data-state="saving"]::before {
+  width: 6px;
+  height: 6px;
+  border: 1.2px solid var(--tf-run);
+  border-right-color: transparent;
+  background: transparent;
+  animation: tf-status-spin 800ms linear infinite;
+}
+
+/* Connection: one slow ripple when healthy, a faster one while reconnecting. */
+.tf-sync__dot {
+  position: relative;
+}
+
+.tf-sync__dot::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  opacity: 0;
+}
+
+.tf-sync[data-state="online"] .tf-sync__dot::after {
+  border-color: var(--tf-moss);
+  animation: tf-sync-ring 3.2s ease-out infinite;
+}
+
+.tf-sync[data-state="connecting"] .tf-sync__dot::after {
+  border-color: var(--tf-steel);
+  animation: tf-sync-ring 1.2s ease-out infinite;
+}
+
+.tf-sync[data-state="offline"] .tf-sync__dot::after {
+  border-color: var(--tf-oxblood);
+  animation: tf-sync-blink 1.2s steps(2, end) infinite;
+}
+
+/* Live run progress gets a restrained sheen; finished bars stay still. */
+.tf-run__progress[data-live="true"] span,
+.tf-node[data-run-status="running"] .tf-node__progress span {
+  position: relative;
+  overflow: hidden;
+}
+
+.tf-run__progress[data-live="true"] span::after,
+.tf-node[data-run-status="running"] .tf-node__progress span::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--tf-paper) 55%, transparent),
+    transparent
+  );
+  transform: translateX(-100%);
+  animation: tf-status-sheen 1.8s ease-in-out infinite;
+}
+
+.tf-node[data-run-current="true"] {
+  animation: tf-node-breathe 2.8s ease-in-out infinite;
+}
+
+.tf-notice {
+  animation: tf-status-slide 180ms ease-out both;
+}
+
+.tf-node[data-run-status] {
+  transition: border-color 220ms ease, background-color 220ms ease,
+    box-shadow 220ms ease;
+}
+
+@keyframes tf-status-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes tf-status-breathe {
+  0%, 100% { opacity: 0.65; }
+  50% { opacity: 1; }
+}
+
+@keyframes tf-status-beacon {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 38%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@keyframes tf-status-check {
+  0% {
+    opacity: 0;
+    transform: rotate(-45deg) scale(0.35);
+  }
+  60% {
+    opacity: 1;
+    transform: rotate(-45deg) scale(1.15);
+  }
+  100% {
+    opacity: 1;
+    transform: rotate(-45deg) scale(1) translateY(-1px);
+  }
+}
+
+@keyframes tf-status-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-2px); }
+  40% { transform: translateX(2px); }
+  60% { transform: translateX(-1px); }
+  80% { transform: translateX(1px); }
+}
+
+@keyframes tf-status-settle {
+  0% { opacity: 0.45; }
+  100% { opacity: 1; }
+}
+
+@keyframes tf-status-sheen {
+  0% { transform: translateX(-100%); }
+  55%, 100% { transform: translateX(100%); }
+}
+
+@keyframes tf-sync-ring {
+  0% { opacity: 0.45; transform: scale(0.55); }
+  80%, 100% { opacity: 0; transform: scale(1.9); }
+}
+
+@keyframes tf-sync-blink {
+  50% { opacity: 0.8; }
+}
+
+@keyframes tf-node-breathe {
+  0%, 100% {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--tf-run) 35%, transparent),
+      0 8px 22px color-mix(in srgb, var(--tf-run) 12%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--tf-run) 22%, transparent),
+      0 10px 28px color-mix(in srgb, var(--tf-run) 16%, transparent);
+  }
+}
+
+@keyframes tf-status-slide {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tf-run-pill i,
+  .tf-step-status i,
+  .tf-run-stamp i,
+  .tf-node__run i,
+  .tf-editor-bar__status[data-state]::before,
+  .tf-sync__dot::after,
+  .tf-run__progress[data-live="true"] span::after,
+  .tf-node[data-run-status="running"] .tf-node__progress span::after,
+  .tf-node[data-run-current="true"],
+  .tf-run-pill--failed,
+  .tf-step-status--failed,
+  .tf-run-pill--completed,
+  .tf-step-status--succeeded,
+  .tf-notice {
+    animation: none !important;
+  }
+}

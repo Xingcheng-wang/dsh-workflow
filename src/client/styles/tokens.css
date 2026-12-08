@@ -1,0 +1,112 @@
+.tf-page {
+  container: tf / inline-size;
+  --tf-font-scale: 1;
+  --tf-paper: #f7f8f4;
+  --tf-stone: #eceeea;
+  --tf-ink: #1c2528;
+  --tf-muted: #5d6a6c;
+  --tf-rule: #c7cfc9;
+  --tf-rule-strong: #a9b5ae;
+  --tf-oxblood: #782e2a;
+  --tf-on-accent: #ffffff;
+  --tf-steel: #35566b;
+  --tf-moss: #4f6f63;
+  --tf-sea: #dfe6e2;
+  --tf-land: #c6d2cb;
+  --tf-land-line: #aebcb4;
+  --tf-kind-human: var(--tf-steel);
+  --tf-kind-agent: var(--tf-moss);
+  --tf-kind-wait: #8a6a2f;
+  --tf-kind-auto: var(--tf-oxblood);
+  --tf-run: var(--tf-steel);
+  --tf-run-await: #8a6a2f;
+  --tf-run-ok: var(--tf-moss);
+  --tf-run-bad: var(--tf-oxblood);
+  --tf-run-idle: var(--tf-muted);
+  --tf-switch-knob: #ffffff;
+  --tf-hover: rgba(28, 37, 40, 0.045);
+  --tf-focus: rgba(120, 46, 42, 0.28);
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 0;
+  padding-top: var(--dsh-frame-top-clearance, 0px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--tf-stone);
+  color: var(--tf-ink);
+  font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  font-size: calc(13px * var(--tf-font-scale, 1));
+  line-height: 1.55;
+}
+
+.tf-page *,
+.tf-page *::before,
+.tf-page *::after {
+  box-sizing: border-box;
+}
+
+.tf-page--dark {
+  --tf-paper: #1a2024;
+  --tf-stone: #12171a;
+  --tf-ink: #e7e3d8;
+  --tf-muted: #98a29d;
+  --tf-rule: #343d40;
+  --tf-rule-strong: #4b575a;
+  --tf-oxblood: #c25a4d;
+  --tf-on-accent: #17100f;
+  --tf-steel: #7fa3b8;
+  --tf-moss: #7fae9b;
+  --tf-sea: #162026;
+  --tf-land: #24322e;
+  --tf-land-line: #35463f;
+  --tf-kind-human: var(--tf-steel);
+  --tf-kind-agent: var(--tf-moss);
+  --tf-kind-wait: #c9a45c;
+  --tf-kind-auto: var(--tf-oxblood);
+  --tf-run: var(--tf-steel);
+  --tf-run-await: #c9a45c;
+  --tf-run-ok: var(--tf-moss);
+  --tf-run-bad: var(--tf-oxblood);
+  --tf-run-idle: var(--tf-muted);
+  --tf-switch-knob: #f2eee4;
+  --tf-hover: rgba(231, 227, 216, 0.05);
+  --tf-focus: rgba(194, 90, 77, 0.3);
+}
+
+.tf-page :focus-visible {
+  outline: 2px solid var(--tf-focus);
+  outline-offset: 1px;
+}
+
+.tf-serif {
+  font-family: "Songti SC", "SimSun", "Noto Serif CJK SC", serif;
+}
+
+.tf-num {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes tf-crossfade {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes tf-route-flow {
+  to { stroke-dashoffset: -18; }
+}
+
+@keyframes tf-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tf-page *,
+  .tf-page *::before,
+  .tf-page *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

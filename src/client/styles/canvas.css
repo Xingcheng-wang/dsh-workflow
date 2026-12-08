@@ -1,0 +1,354 @@
+.tf-canvas {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--tf-stone);
+}
+
+.tf-canvas__head {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 15px 22px 11px;
+  border-bottom: 1px solid var(--tf-rule);
+}
+
+.tf-canvas__eyebrow {
+  color: var(--tf-muted);
+  font-size: calc(11px * var(--tf-font-scale, 1));
+  letter-spacing: 0.12em;
+}
+
+.tf-canvas__title {
+  margin: 2px 0 0;
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: calc(24px * var(--tf-font-scale, 1));
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.tf-canvas__meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--tf-muted);
+  font-size: calc(11px * var(--tf-font-scale, 1));
+  white-space: nowrap;
+}
+
+.tf-canvas__stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.tf-canvas__grid {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(var(--tf-rule) 0.7px, transparent 0.7px);
+  background-size: 18px 18px;
+  opacity: 0.55;
+}
+
+.tf-canvas__empty {
+  position: relative;
+  z-index: 1;
+  max-width: 440px;
+  padding: 24px;
+  text-align: center;
+}
+
+.tf-canvas__empty h2 {
+  margin: 0 0 8px;
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: calc(21px * var(--tf-font-scale, 1));
+  font-weight: 500;
+}
+
+.tf-canvas__empty p {
+  margin: 0;
+  color: var(--tf-muted);
+  text-wrap: balance;
+}
+
+.tf-canvas__empty-mark {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  margin-bottom: 18px;
+}
+
+.tf-canvas__empty-mark span {
+  width: 3px;
+  height: 28px;
+  background: var(--tf-steel);
+}
+
+.tf-canvas__empty-mark span:nth-child(2) {
+  background: var(--tf-moss);
+}
+
+.tf-canvas__empty-mark span:nth-child(3) {
+  background: var(--tf-rule-strong);
+}
+
+.tf-canvas__empty-mark span:nth-child(4) {
+  background: var(--tf-oxblood);
+}
+
+.tf-legend {
+  position: absolute;
+  left: 18px;
+  bottom: 16px;
+  display: flex;
+  gap: 14px;
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--tf-rule);
+  background: color-mix(in srgb, var(--tf-paper) 88%, transparent);
+  color: var(--tf-muted);
+  font-size: calc(11px * var(--tf-font-scale, 1));
+  list-style: none;
+}
+
+.tf-legend li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tf-legend i {
+  width: 3px;
+  height: 12px;
+  background: var(--tf-steel);
+}
+
+.tf-legend [data-type="agent"] i {
+  background: var(--tf-moss);
+}
+
+.tf-legend [data-type="wait"] i {
+  background: var(--tf-rule-strong);
+}
+
+.tf-legend [data-type="tool"] i {
+  background: var(--tf-oxblood);
+}
+
+.tf-canvas__loading {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 40px;
+}
+
+.tf-canvas__loading span {
+  height: 56px;
+}
+
+.tf-canvas__loading span:nth-child(1) {
+  width: 38%;
+  height: 26px;
+}
+
+.tf-canvas__loading span:nth-child(2) {
+  width: 72%;
+  height: 120px;
+}
+
+.tf-canvas__loading span:nth-child(3) {
+  width: 54%;
+  height: 42px;
+}
+
+.react-flow__edge.tf-flow-edge--done path {
+  stroke: var(--tf-run-ok);
+}
+
+.react-flow__edge.tf-flow-edge--active path {
+  stroke: var(--tf-run);
+}
+
+.react-flow__edge.tf-flow-edge--failed path {
+  stroke: var(--tf-run-bad);
+}
+
+.tf-run-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border: 1px solid currentColor;
+  color: var(--tf-run-idle);
+  font-size: calc(10px * var(--tf-font-scale, 1));
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.tf-run-pill i {
+  width: 4px;
+  height: 4px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.tf-run-pill b {
+  font-weight: 500;
+  opacity: 0.68;
+}
+
+.tf-run-pill--running {
+  color: var(--tf-run);
+}
+
+.tf-run-pill--running i {
+  animation: tf-run-pulse 1.4s ease-in-out infinite;
+}
+
+.tf-run-pill--queued {
+  color: var(--tf-run-idle);
+}
+
+.tf-run-pill--paused {
+  color: var(--tf-run-await);
+}
+
+.tf-run-pill--interrupted {
+  color: var(--tf-run-bad);
+  border-style: dashed;
+}
+
+.tf-run-pill--completed {
+  color: var(--tf-run-ok);
+}
+
+.tf-run-pill--failed {
+  color: var(--tf-run-bad);
+}
+
+.tf-run-pill--cancelled {
+  color: var(--tf-run-idle);
+}
+
+.tf-run-stamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 12px;
+  border: 1px solid currentColor;
+  color: var(--tf-run-idle);
+}
+
+.tf-run-stamp i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.tf-run-stamp small {
+  display: block;
+  color: var(--tf-muted);
+  font-size: calc(9px * var(--tf-font-scale, 1));
+  letter-spacing: 0.14em;
+  line-height: 1.3;
+}
+
+.tf-run-stamp strong {
+  display: block;
+  color: currentColor;
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: calc(15px * var(--tf-font-scale, 1));
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  line-height: 1.35;
+}
+
+.tf-run-stamp--running {
+  color: var(--tf-run);
+}
+
+.tf-run-stamp--running i {
+  animation: tf-run-pulse 1.4s ease-in-out infinite;
+}
+
+.tf-run-stamp--paused {
+  color: var(--tf-run-await);
+}
+
+.tf-run-stamp--interrupted,
+.tf-run-stamp--failed {
+  color: var(--tf-run-bad);
+}
+
+.tf-run-stamp--completed {
+  color: var(--tf-run-ok);
+}
+
+.tf-run-stamp--cancelled {
+  color: var(--tf-run-idle);
+}
+
+.tf-step-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--tf-run-idle);
+  font-size: calc(10px * var(--tf-font-scale, 1));
+  white-space: nowrap;
+}
+
+.tf-step-status i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.tf-step-status--running {
+  color: var(--tf-run);
+}
+
+.tf-step-status--awaiting-input {
+  color: var(--tf-run-await);
+}
+
+.tf-step-status--succeeded {
+  color: var(--tf-run-ok);
+}
+
+.tf-step-status--failed {
+  color: var(--tf-run-bad);
+}
+
+.tf-step-status b {
+  font-weight: 500;
+  opacity: 0.7;
+}
+
+.tf-run-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.tf-run-controls--compact .tf-button {
+  padding: 4px 9px;
+  font-size: calc(11px * var(--tf-font-scale, 1));
+}
+
+.tf-run-controls__hint {
+  color: var(--tf-muted);
+  font-size: calc(10px * var(--tf-font-scale, 1));
+}

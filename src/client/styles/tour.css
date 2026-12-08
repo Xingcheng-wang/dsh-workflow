@@ -1,0 +1,194 @@
+.tf-tour {
+  --tf-tour-scrim: rgba(7, 11, 13, 0.62);
+  position: absolute;
+  inset: 0;
+  z-index: 200;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.tf-tour__blocker {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  background: transparent;
+}
+
+.tf-tour__blocker.is-dim {
+  background: var(--tf-tour-scrim);
+}
+
+.tf-tour__spot {
+  position: absolute;
+  z-index: 1;
+  border: 1.5px solid var(--tf-oxblood);
+  border-radius: 2px;
+  box-shadow: 0 0 0 9999px var(--tf-tour-scrim),
+    0 0 0 4px color-mix(in srgb, var(--tf-oxblood) 18%, transparent);
+  pointer-events: none;
+  transition: top 220ms ease, left 220ms ease, width 220ms ease, height 220ms ease;
+  animation: tf-tour-ring 1.8s ease-out 1;
+}
+
+.tf-tour__card {
+  position: absolute;
+  z-index: 2;
+  width: min(380px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  overflow: auto;
+  padding: 20px 22px 18px;
+  border: 1px solid var(--tf-rule-strong);
+  border-top: 3px double var(--tf-oxblood);
+  background: var(--tf-paper);
+  color: var(--tf-ink);
+  box-shadow: 0 18px 54px rgba(8, 12, 14, 0.32);
+  pointer-events: auto;
+  animation: tf-tour-card-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.tf-tour__close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  color: var(--tf-muted);
+  font-size: calc(18px * var(--tf-font-scale, 1));
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tf-tour__eyebrow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding-right: 20px;
+  color: var(--tf-muted);
+  font-size: calc(9px * var(--tf-font-scale, 1));
+  letter-spacing: 0.12em;
+}
+
+.tf-tour__chapter {
+  margin-top: 12px;
+  color: var(--tf-oxblood);
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: calc(12px * var(--tf-font-scale, 1));
+  letter-spacing: 0.35em;
+}
+
+.tf-tour__card h2 {
+  margin: 4px 0 0;
+  font-family: "Songti SC", "SimSun", "Noto Serif CJK SC", serif;
+  font-size: calc(25px * var(--tf-font-scale, 1));
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+}
+
+.tf-tour__body {
+  margin: 10px 0 0;
+  color: var(--tf-muted);
+  font-size: calc(12px * var(--tf-font-scale, 1));
+  line-height: 1.75;
+}
+
+.tf-tour__hint {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding-top: 8px;
+  border-top: 1px dotted var(--tf-rule);
+  color: var(--tf-ink);
+  font-size: calc(10px * var(--tf-font-scale, 1));
+}
+
+.tf-tour__hint i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--tf-oxblood);
+}
+
+.tf-tour__progress {
+  display: flex;
+  gap: 4px;
+  margin-top: 16px;
+}
+
+.tf-tour__progress span {
+  flex: 1;
+  height: 2px;
+  background: var(--tf-rule);
+  transition: background-color 220ms ease;
+}
+
+.tf-tour__progress span[data-on="true"] {
+  background: var(--tf-oxblood);
+}
+
+.tf-tour__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--tf-rule);
+}
+
+.tf-tour__skip {
+  border: 0;
+  background: transparent;
+  color: var(--tf-muted);
+  padding: 0;
+  font: inherit;
+  font-size: calc(10px * var(--tf-font-scale, 1));
+  border-bottom: 1px solid currentColor;
+  cursor: pointer;
+}
+
+.tf-tour__nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+@keyframes tf-tour-card-in {
+  from { opacity: 0; translate: 0 8px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@keyframes tf-tour-ring {
+  0% { box-shadow: 0 0 0 9999px rgba(7, 11, 13, 0), 0 0 0 0 color-mix(in srgb, var(--tf-oxblood) 35%, transparent); }
+  40% { box-shadow: 0 0 0 9999px var(--tf-tour-scrim), 0 0 0 7px color-mix(in srgb, var(--tf-oxblood) 0%, transparent); }
+  100% { box-shadow: 0 0 0 9999px var(--tf-tour-scrim), 0 0 0 0 color-mix(in srgb, var(--tf-oxblood) 0%, transparent); }
+}
+
+@container tf (max-width: 720px) {
+  .tf-tour__card,
+  .tf-tour__card--center {
+    top: auto !important;
+    right: 16px;
+    bottom: 120px;
+    left: 16px !important;
+    width: auto;
+    max-height: calc(100% - 136px);
+    transform: none !important;
+  }
+
+  .tf-tour__card h2 {
+    font-size: calc(22px * var(--tf-font-scale, 1));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tf-tour__card,
+  .tf-tour__spot {
+    animation: none;
+    transition: none;
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "format": "pmtiles",
+  "file": "assets/east-asia.pmtiles",
+  "source": "https://build.protomaps.com/20261206.pmtiles",
+  "attribution": "© OpenStreetMap contributors (ODbL) · Protomaps Basemap",
+  "license": "ODbL-1.0",
+  "bbox": [
+    105,
+    20,
+    135,
+    45
+  ],
+  "minzoom": 0,
+  "maxzoom": 8,
+  "bytes": 28176665,
+  "sha256": "369dc6f7a4d8271860241a490988f39afdef267485bb52c6fc1c40512d0d8c19",
+  "layers": [
+    "earth",
+    "water",
+    "landcover",
+    "landuse",
+    "roads",
+    "boundaries",
+    "places",
+    "pois"
+  ],
+  "note": "Internal business schematic; not for navigation. Review boundary presentation before public release."
+}

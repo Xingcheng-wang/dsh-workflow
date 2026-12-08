@@ -1,0 +1,317 @@
+.tf-page {
+  position: relative;
+}
+
+.tf-workspace {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
+.tf-workspace > .tf-canvas {
+  flex: 1;
+  min-width: 0;
+}
+
+.tf-workspace--map {
+  display: grid;
+  grid-template-columns: minmax(0, 59fr) minmax(0, 41fr);
+}
+
+.tf-map {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--tf-paper);
+  color: var(--tf-ink);
+}
+
+.tf-map--split {
+  height: 100%;
+  border-left: 1px solid var(--tf-rule);
+  animation: tf-crossfade 220ms ease-out;
+}
+
+.tf-map--full {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  background: var(--tf-stone);
+  animation: tf-crossfade 220ms ease-out;
+}
+
+.tf-map__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 13px;
+  border-bottom: 1px solid var(--tf-rule);
+  background: var(--tf-paper);
+}
+
+.tf-map__eyebrow {
+  color: var(--tf-muted);
+  font-size: calc(9px * var(--tf-font-scale, 1));
+  letter-spacing: 0.12em;
+}
+
+.tf-map__head strong {
+  display: block;
+  margin-top: 2px;
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: calc(16px * var(--tf-font-scale, 1));
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.tf-map__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.tf-map__notice {
+  max-width: 180px;
+  color: var(--tf-run-bad);
+  font-size: calc(9px * var(--tf-font-scale, 1));
+  line-height: 1.4;
+  text-align: right;
+}
+
+.tf-map__body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.tf-map__canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.tf-map__canvas[data-fallback="true"] {
+  visibility: hidden;
+}
+
+.tf-map__fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  overflow: auto;
+  padding: 18px;
+  background: var(--tf-stone);
+}
+
+.tf-map__fallback .tf-route {
+  width: min(520px, 100%);
+  margin: 0;
+}
+
+.tf-map__fallback > div {
+  max-width: 420px;
+  text-align: center;
+}
+
+.tf-map__fallback strong {
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: calc(17px * var(--tf-font-scale, 1));
+  font-weight: 500;
+}
+
+.tf-map__fallback p {
+  margin: 5px 0 0;
+  color: var(--tf-muted);
+  font-size: calc(10px * var(--tf-font-scale, 1));
+  line-height: 1.6;
+}
+
+.tf-map__foot {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 12px;
+  border-top: 1px solid var(--tf-rule);
+  background: var(--tf-paper);
+  color: var(--tf-muted);
+  font-size: calc(8px * var(--tf-font-scale, 1));
+  letter-spacing: 0.03em;
+}
+
+.tf-map__port,
+.tf-map__ref {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.tf-map__port {
+  position: relative;
+}
+
+.tf-map__port--destination {
+  flex-direction: row-reverse;
+}
+
+.tf-map__port-dot {
+  position: relative;
+  z-index: 1;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--tf-paper);
+  border-radius: 50%;
+  background: var(--tf-steel);
+  box-shadow: 0 0 0 1px var(--tf-rule-strong);
+}
+
+.tf-map__port--destination .tf-map__port-dot {
+  background: var(--tf-moss);
+}
+
+.tf-map__port-halo {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--tf-steel);
+  opacity: 0.28;
+  animation: tf-map-pulse 2.6s ease-out infinite;
+}
+
+.tf-map__port--destination .tf-map__port-halo {
+  background: var(--tf-moss);
+}
+
+.tf-map__port-label {
+  display: inline-block;
+  padding: 1px 4px;
+  border: 1px solid var(--tf-rule);
+  background: var(--tf-paper);
+  color: var(--tf-ink);
+  font-family: "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: calc(10px * var(--tf-font-scale, 1));
+  line-height: 1.45;
+}
+
+.tf-map__ref {
+  opacity: 0.72;
+}
+
+.tf-map__ref .tf-map__port-dot {
+  width: 5px;
+  height: 5px;
+  border-width: 1px;
+  background: var(--tf-muted);
+  box-shadow: none;
+}
+
+.tf-map__ref .tf-map__port-label {
+  border-color: transparent;
+  background: transparent;
+  color: var(--tf-muted);
+  font-size: calc(9px * var(--tf-font-scale, 1));
+}
+
+.tf-map__vessel {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--tf-paper);
+  border-radius: 50%;
+  background: var(--tf-oxblood);
+  box-shadow: 0 0 0 4px var(--tf-focus);
+}
+
+@keyframes tf-map-pulse {
+  0% { transform: scale(0.7); opacity: 0.35; }
+  75% { transform: scale(2.4); opacity: 0; }
+  100% { transform: scale(2.4); opacity: 0; }
+}
+
+.tf-map .maplibregl-ctrl-group {
+  border: 1px solid var(--tf-rule-strong);
+  border-radius: 0;
+  background: var(--tf-paper);
+  box-shadow: none;
+}
+
+.tf-map .maplibregl-ctrl-group button {
+  width: 27px;
+  height: 27px;
+  background: transparent;
+}
+
+.tf-map .maplibregl-ctrl-group button + button {
+  border-top: 1px solid var(--tf-rule);
+}
+
+.tf-map .maplibregl-ctrl-group button:hover {
+  background: var(--tf-hover);
+}
+
+.tf-page--dark .tf-map .maplibregl-ctrl-icon {
+  filter: invert(1) grayscale(1);
+}
+
+.tf-map .maplibregl-ctrl-attrib {
+  background: var(--tf-paper);
+  color: var(--tf-muted);
+  font-size: calc(9px * var(--tf-font-scale, 1));
+}
+
+.tf-map .maplibregl-ctrl-attrib a {
+  color: var(--tf-steel);
+}
+
+.tf-map .maplibregl-canvas:focus-visible {
+  outline: 2px solid var(--tf-focus);
+  outline-offset: -2px;
+}
+
+@container tf (max-width: 1180px) {
+  .tf-workspace--map {
+    grid-template-columns: minmax(0, 55fr) minmax(0, 45fr);
+  }
+}
+
+@container tf (max-width: 900px) {
+  .tf-map--split {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    border-left: 0;
+  }
+
+  .tf-workspace--map {
+    position: relative;
+    display: flex;
+  }
+
+  .tf-map__head {
+    padding: 8px 10px;
+  }
+
+  .tf-map__notice {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tf-map__port-halo {
+    animation: none;
+    opacity: 0.18;
+  }
+}

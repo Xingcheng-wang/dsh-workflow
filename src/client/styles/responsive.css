@@ -1,0 +1,165 @@
+.tf-compact-only,
+.tf-compact-scrim {
+  display: none;
+}
+
+@container tf (max-width: 900px) {
+  .tf-topbar {
+    height: 54px;
+    min-height: 54px;
+    padding: 0 10px;
+    gap: 8px;
+    flex-wrap: nowrap;
+    overflow: hidden;
+  }
+
+  .tf-brand {
+    gap: 7px;
+  }
+
+  .tf-brand__mark {
+    width: 30px;
+    height: 30px;
+    font-size: calc(12px * var(--tf-font-scale, 1));
+  }
+
+  .tf-brand__name {
+    font-size: calc(14px * var(--tf-font-scale, 1));
+    letter-spacing: 0.04em;
+  }
+
+  .tf-crumbs {
+    display: none;
+  }
+
+  .tf-sync {
+    gap: 0;
+    font-size: 0;
+  }
+
+  .tf-sync__dot {
+    width: 7px;
+    height: 7px;
+  }
+
+  .tf-topbar__actions {
+    gap: 5px;
+  }
+
+  .tf-topbar__actions .tf-icon-button {
+    width: 28px;
+    height: 28px;
+  }
+
+  .tf-segmented button {
+    padding: 4px 8px;
+    font-size: calc(11px * var(--tf-font-scale, 1));
+  }
+
+  .tf-topbar__actions .tf-button--primary {
+    padding: 5px 8px;
+    font-size: calc(10px * var(--tf-font-scale, 1));
+    white-space: nowrap;
+  }
+
+  .tf-compact-only {
+    display: grid;
+  }
+
+  .tf-shell {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tf-workspace {
+    min-width: 0;
+  }
+
+  .tf-rail,
+  .tf-inspector {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 41;
+    background: var(--tf-paper);
+    transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .tf-rail {
+    left: 0;
+    width: min(300px, 86vw);
+    border-right: 1px solid var(--tf-rule);
+    box-shadow: 12px 0 30px color-mix(in srgb, var(--tf-ink) 18%, transparent);
+    transform: translateX(-105%);
+  }
+
+  .tf-shell--rail-open .tf-rail {
+    transform: translateX(0);
+  }
+
+  .tf-inspector {
+    right: 0;
+    width: min(360px, 92vw);
+    border-left: 1px solid var(--tf-rule);
+    box-shadow: -12px 0 30px color-mix(in srgb, var(--tf-ink) 18%, transparent);
+    transform: translateX(105%);
+  }
+
+  .tf-shell--inspector-open .tf-inspector {
+    transform: translateX(0);
+  }
+
+  .tf-compact-scrim {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 40;
+    border: 0;
+    background: color-mix(in srgb, var(--tf-ink) 32%, transparent);
+  }
+
+  .tf-canvas__head {
+    padding: 10px 13px 8px;
+    gap: 8px;
+  }
+
+  .tf-canvas__title {
+    font-size: calc(20px * var(--tf-font-scale, 1));
+    line-height: 1.35;
+  }
+
+  .tf-canvas__meta {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .tf-editor-bar {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 10px;
+  }
+
+  .tf-editor-bar__actions {
+    gap: 4px;
+  }
+
+  .tf-workspace--map {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container tf (max-width: 560px) {
+  .tf-brand__text,
+  .tf-sync {
+    display: none;
+  }
+
+  .tf-topbar {
+    gap: 6px;
+  }
+
+  .tf-topbar__actions {
+    gap: 4px;
+  }
+}
