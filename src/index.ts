@@ -13,8 +13,11 @@ import {
   resolveStudioDir,
 } from './host/config.js'
 import { createStudioApi } from './host/studio/api.js'
+import { StudioAccountStore } from './host/studio/accounts.js'
+import { createStudioAgentRunner, type StudioAgentServices } from './host/studio/agent-runner.js'
 import { StudioDataStore } from './host/studio/data.js'
 import { StudioEngine } from './host/studio/engine.js'
+import { loadStudioModelCatalog } from './host/studio/models.js'
 import { StudioStore } from './host/studio/store.js'
 import { DiscoveryService } from './host/discovery/service.js'
 import {
@@ -100,17 +103,57 @@ export function apply(ctx: Context, config: TradeFlowConfig): void {
     dir: resolveStudioDir(config),
     log: error => logger.warn(error),
   })
+  const studioAccounts = new StudioAccountStore({
+    dir: resolveStudioDir(config),
+    log: error => logger.warn(error),
+  })
+  const studioModelProvider = config.llm?.provider?.trim()
+  const studioModelId = config.llm?.model?.trim()
+  const configuredStudioModel = studioModelProvider !== undefined && studioModelProvider !== ''
+    && studioModelId !== undefined && studioModelId !== ''
+    ? { currentSelection: () => ({ provider: studioModelProvider, model: studioModelId }) }
+    : undefined
+  const studioAgentRunner = createStudioAgentRunner({
+    services: (): StudioAgentServices => ({
+      agents: service<NonNullable<StudioAgentServices['agents']>>(ctx, 'agents'),
+      defaultModel: configuredStudioModel ?? service<NonNullable<StudioAgentServices['defaultModel']>>(ctx, 'agentDefaultModel'),
+      llm: service<NonNullable<StudioAgentServices['llm']>>(ctx, 'llm'),
+      subagents: service<NonNullable<StudioAgentServices['subagents']>>(ctx, 'subagents'),
+      loader: service<NonNullable<StudioAgentServices['loader']>>(ctx, 'loader'),
+      sessions: service<NonNullable<StudioAgentServices['sessions']>>(ctx, 'sessions'),
+    }),
+    cwd: process.cwd(),
+    defaultTimeoutMs: config.agentTimeoutMs ?? 300_000,
+    log: error => logger.warn(error),
+  })
   const studioEngine = new StudioEngine({
     store: studioStore,
     data: studioData,
     agentDelayMs: config.simulationStepMs,
+    agentRunner: studioAgentRunner,
+    agentTimeoutMs: config.agentTimeoutMs ?? 300_000,
     log: error => logger.warn(error),
   })
   const studioApi = createStudioApi({
     store: studioStore,
     engine: studioEngine,
     data: studioData,
+    accounts: studioAccounts,
     maxBodyBytes: config.maxBodyBytes,
+    models: () => loadStudioModelCatalog({
+      llm: service<NonNullable<StudioAgentServices['llm']>>(ctx, 'llm'),
+      defaultModel: configuredStudioModel
+        ?? service<NonNullable<StudioAgentServices['defaultModel']>>(ctx, 'agentDefaultModel'),
+      presets: service<{
+        readonly defaultId?: string
+        list(): Promise<ReadonlyArray<{
+          readonly id: string
+          readonly name?: string
+          readonly description?: string
+          readonly broken?: string
+        }>>
+      }>(ctx, 'agentPresets'),
+    }),
     log: error => logger.warn(error),
   })
 
@@ -141,7 +184,24 @@ export function apply(ctx: Context, config: TradeFlowConfig): void {
   }, 'dsh-trade-flow: /trade-flow/api')
 
   ctx.effect(() => {
-    void Promise.all([studioData.ready(), studioEngine.start()]).catch(error => logger.warn(error))
+    void (async () => {
+      await Promise.all([studioData.ready(), studioStore.ready()])
+      const accountsReady = await studioAccounts.ready()
+        .then(() => true)
+        .catch(error => {
+          logger.warn(error)
+          return false
+        })
+      if (accountsReady) {
+        const workflows = studioStore.listWorkflows()
+        await studioAccounts.migrateLegacyTools([
+          ...workflows.flatMap(workflow => workflow.tools),
+          ...workflows.flatMap(workflow => workflow.nodes.flatMap(node =>
+            node.tool === undefined ? [] : [node.tool])),
+        ]).catch(error => logger.warn(error))
+      }
+      await studioEngine.start()
+    })().catch(error => logger.warn(error))
     const disposeStudio = webServer.register({
       kind: 'prefix',
       path: STUDIO_API_PREFIX,

@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react'
 import type { StudioRunSummary, StudioWorkflow } from '../../../shared/studio'
+import type { StudioAccountSummary } from '../../../shared/studio-account'
 import { StudioIcon } from './StudioIcon'
 
 interface StudioRailProps {
   workflows: readonly StudioWorkflow[]
+  account?: StudioAccountSummary
   selectedId?: string
   runs: readonly StudioRunSummary[]
   busy: boolean
@@ -22,6 +24,7 @@ const RUN_LABEL: Record<string, string> = {
 
 export function StudioRail({
   workflows,
+  account,
   selectedId,
   runs,
   busy,
@@ -32,6 +35,7 @@ export function StudioRail({
   const [name, setName] = useState('')
   const [query, setQuery] = useState('')
   const [pending, setPending] = useState(false)
+  const [collapsed, setCollapsed] = useState(false)
 
   const latestRun = useMemo(() => {
     const map = new Map<string, StudioRunSummary>()
@@ -43,6 +47,10 @@ export function StudioRail({
 
   const filtered = workflows.filter(workflow =>
     query.trim() === '' || workflow.name.toLowerCase().includes(query.trim().toLowerCase()))
+  const isCollapsed = collapsed && query.trim() === ''
+  const accountHint = account?.guest === true
+    ? '教学案例'
+    : account?.id === 'k' ? '外贸流程' : '我的流程'
 
   const submit = async () => {
     const trimmed = name.trim()
@@ -52,6 +60,7 @@ export function StudioRail({
       await onCreate(trimmed.slice(0, 120))
       setName('')
       setCreating(false)
+      setCollapsed(false)
     } catch {
       // The page reports the failure; keep the form open for a retry.
     } finally {
@@ -111,7 +120,24 @@ export function StudioRail({
       )}
 
       <div className="tf-wf-rail__list">
-        {filtered.map(workflow => {
+        <button
+          type="button"
+          className="tf-wf-group"
+          onClick={() => setCollapsed(current => !current)}
+          aria-expanded={!isCollapsed}
+          title={isCollapsed ? '展开当前账户的流程' : '折叠当前账户的流程'}
+        >
+          <span className="tf-wf-group__mark" aria-hidden="true" />
+          <span className="tf-wf-group__body">
+            <strong>{account?.name ?? '当前账户'}</strong>
+            <small>{accountHint} · {workflows.length} 个</small>
+          </span>
+          <span className={`tf-wf-group__chevron${isCollapsed ? '' : ' is-open'}`}>
+            <StudioIcon name="chevron" size={13} />
+          </span>
+        </button>
+
+        {!isCollapsed && filtered.map(workflow => {
           const active = workflow.id === selectedId
           const latest = latestRun.get(workflow.id)
           const runActive = latest !== undefined
@@ -140,10 +166,10 @@ export function StudioRail({
             </button>
           )
         })}
-        {filtered.length === 0 && (
+        {!isCollapsed && filtered.length === 0 && (
           <div className="tf-wf-rail__empty">
             <StudioIcon name="search" size={16} />
-            <p>没有匹配的流程</p>
+            <p>{workflows.length === 0 ? '这个账户还没有流程' : '没有匹配的流程'}</p>
           </div>
         )}
       </div>

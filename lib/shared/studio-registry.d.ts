@@ -36,6 +36,12 @@ export declare function createStarterGraph(): {
     nodes: StudioNode[];
     edges: StudioEdge[];
 };
+export declare function createTutorialWorkflowInput(): {
+    name: string;
+    description: string;
+    nodes: StudioNode[];
+    edges: StudioEdge[];
+};
 export declare function createDemoWorkflowInput(): {
     name: string;
     description: string;

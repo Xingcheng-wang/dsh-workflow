@@ -1,14 +1,19 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import {
   createDemoWorkflowInput,
   createLogisticsWorkflowInput,
   createStarterGraph,
+  createTutorialWorkflowInput,
   defaultFieldsFor,
   findNodeType,
 } from '../../shared/studio-registry.js'
+import {
+  STUDIO_ACCOUNT_DEMO_ID,
+  STUDIO_ACCOUNT_GUEST_ID,
+} from '../../shared/studio-account.js'
 import {
   normalizeCustomTool,
   normalizeCustomTools,
@@ -75,6 +80,8 @@ interface WorkflowFile {
   formatVersion: typeof STUDIO_FORMAT_VERSION
   updatedAt: string
   demoSeeded: boolean
+  guestTutorialSeeded: boolean
+  tutorialVersion: number
   workflows: StudioWorkflow[]
 }
 
@@ -82,6 +89,8 @@ interface WorkflowLoad {
   workflows: StudioWorkflow[]
   existed: boolean
   demoSeeded: boolean
+  guestTutorialSeeded: boolean
+  tutorialVersion: number
   rawText: string
 }
 
@@ -90,6 +99,8 @@ type ParseResult<T> =
   | { readonly ok: false; readonly errors: readonly string[] }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
+const ACCOUNT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+const TUTORIAL_VERSION = 4
 const NODE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 const LOCK_WAIT_MS = 5_000
 const MAX_FIELD_BYTES = 64 * 1024
@@ -290,6 +301,12 @@ function parseWorkflow(value: unknown): ParseResult<StudioWorkflow> {
   const errors: string[] = []
   const id = typeof value.id === 'string' ? value.id : ''
   if (!ID_PATTERN.test(id)) errors.push('流程 ID 无效')
+  const accountId = value.accountId === undefined
+    ? STUDIO_ACCOUNT_DEMO_ID
+    : typeof value.accountId === 'string' && ACCOUNT_ID_PATTERN.test(value.accountId)
+      ? value.accountId
+      : ''
+  if (accountId === '') errors.push('流程账户 ID 无效')
   const name = typeof value.name === 'string' ? value.name.trim() : ''
   if (name.length < 1 || name.length > STUDIO_MAX_NAME) errors.push('流程名称无效')
   const description = typeof value.description === 'string'
@@ -328,6 +345,7 @@ function parseWorkflow(value: unknown): ParseResult<StudioWorkflow> {
     ok: true,
     value: {
       id,
+      accountId: accountId as string,
       name,
       description,
       status: status as WorkflowStatus,
@@ -363,6 +381,28 @@ function normalizeRevision(value: unknown): number {
   return value
 }
 
+function normalizeAccountId(value: unknown): string {
+  if (value === undefined) return STUDIO_ACCOUNT_DEMO_ID
+  if (typeof value !== 'string' || !ACCOUNT_ID_PATTERN.test(value)) {
+    throw new StudioStoreError('invalid-input', 'invalid account id')
+  }
+  return value
+}
+
+function assertAccountGraph(
+  accountId: string,
+  nodes: readonly StudioNode[],
+  tools: readonly CustomToolDefinition[],
+): void {
+  if (accountId === STUDIO_ACCOUNT_DEMO_ID) return
+  if (nodes.some(node => node.typeId.startsWith('trade.')
+      || node.tool?.trade === true
+      || findNodeType(node.typeId)?.trade === true)
+    || tools.some(tool => tool.trade === true)) {
+    throw new StudioStoreError('invalid-input', '外贸节点和外贸工具只能在 K 账户使用')
+  }
+}
+
 function assertRun(value: unknown): StudioRun {
   if (!isRecord(value)) throw new StudioStoreError('invalid-file', 'run must be an object')
   if (typeof value.id !== 'string' || !ID_PATTERN.test(value.id)) {
@@ -380,7 +420,13 @@ function assertRun(value: unknown): StudioRun {
   if (!isRecord(value.graph) || !Array.isArray(value.graph.nodes) || !Array.isArray(value.graph.edges)) {
     throw new StudioStoreError('invalid-file', 'invalid run graph')
   }
-  return value as unknown as StudioRun
+  const accountId = value.accountId === undefined
+    ? STUDIO_ACCOUNT_DEMO_ID
+    : typeof value.accountId === 'string' && ACCOUNT_ID_PATTERN.test(value.accountId)
+      ? value.accountId
+      : ''
+  if (accountId === '') throw new StudioStoreError('invalid-file', 'invalid run account')
+  return { ...value, accountId } as unknown as StudioRun
 }
 
 function summarizeRun(run: StudioRun): StudioRunSummary {
@@ -405,6 +451,8 @@ export class StudioStore {
   private readonly maxFileBytes: number
   private readonly log?: (error: unknown) => void
   private workflows: StudioWorkflow[] = []
+  private guestTutorialSeeded = false
+  private tutorialVersion = 0
   private loaded = false
   private readyPromise: Promise<void> | undefined
   private queue: Promise<unknown> = Promise.resolve()
@@ -427,51 +475,73 @@ export class StudioStore {
       await mkdir(this.runsDir, { recursive: true, mode: 0o700 })
       const loaded = await this.readWorkflowsFromDisk()
       this.workflows = loaded.workflows
+      this.guestTutorialSeeded = loaded.guestTutorialSeeded
+      this.tutorialVersion = loaded.tutorialVersion
+      let next = [...loaded.workflows]
+      let changed = false
       if (!loaded.existed) {
-        await this.mutateWorkflows(workflows => {
-          const now = this.clock().toISOString()
-          const demos = [createDemoWorkflowInput(), createLogisticsWorkflowInput()]
-          const seeded: StudioWorkflow[] = demos.map(demo => ({
-            id: `wf-${this.idFactory()}`,
-            name: demo.name,
-            description: demo.description,
-            status: 'draft',
-            revision: 1,
-            version: 1,
-            publishedVersion: null,
-            publishedAt: null,
-            nodes: demo.nodes,
-            edges: demo.edges,
-            tools: [],
-            config: [],
-            createdAt: now,
-            updatedAt: now,
-          }))
-          return { next: seeded, result: undefined }
-        })
-      } else if (!loaded.demoSeeded
-        && !loaded.workflows.some(workflow => workflow.name === '外贸物流择优与复盘')) {
-        await this.mutateWorkflows(workflows => {
-          const now = this.clock().toISOString()
-          const demo = createLogisticsWorkflowInput()
-          const workflow: StudioWorkflow = {
-            id: `wf-${this.idFactory()}`,
-            name: demo.name,
-            description: demo.description,
-            status: 'draft',
-            revision: 1,
-            version: 1,
-            publishedVersion: null,
-            publishedAt: null,
-            nodes: demo.nodes,
-            edges: demo.edges,
-            tools: [],
-            config: [],
-            createdAt: now,
-            updatedAt: now,
+        const now = this.clock().toISOString()
+        next = [
+          this.seededWorkflow(createDemoWorkflowInput(), STUDIO_ACCOUNT_DEMO_ID, now),
+          this.seededWorkflow(createLogisticsWorkflowInput(), STUDIO_ACCOUNT_DEMO_ID, now),
+          this.seededWorkflow(createTutorialWorkflowInput(), STUDIO_ACCOUNT_GUEST_ID, now),
+        ]
+        this.guestTutorialSeeded = true
+        this.tutorialVersion = TUTORIAL_VERSION
+        changed = true
+      } else {
+        if (!loaded.demoSeeded
+          && !next.some(workflow => workflow.accountId === STUDIO_ACCOUNT_DEMO_ID
+            && workflow.name === '外贸物流择优与复盘')) {
+          next.push(this.seededWorkflow(
+            createLogisticsWorkflowInput(),
+            STUDIO_ACCOUNT_DEMO_ID,
+            this.clock().toISOString(),
+          ))
+          changed = true
+        }
+        if (!this.guestTutorialSeeded) {
+          if (!next.some(workflow => workflow.accountId === STUDIO_ACCOUNT_GUEST_ID)) {
+            next.push(this.seededWorkflow(
+              createTutorialWorkflowInput(),
+              STUDIO_ACCOUNT_GUEST_ID,
+              this.clock().toISOString(),
+            ))
           }
-          return { next: [...workflows, workflow], result: undefined }
-        })
+          this.guestTutorialSeeded = true
+          this.tutorialVersion = TUTORIAL_VERSION
+          changed = true
+        }
+        if (this.tutorialVersion < TUTORIAL_VERSION) {
+          const tutorial = createTutorialWorkflowInput()
+          const index = next.findIndex(workflow =>
+            workflow.accountId === STUDIO_ACCOUNT_GUEST_ID
+            && workflow.name.includes('新手教学'))
+          if (index >= 0) {
+            const current = next[index] as StudioWorkflow
+            const now = this.clock().toISOString()
+            next = next.map((workflow, position) => position === index
+              ? {
+                  ...workflow,
+                  name: tutorial.name,
+                  description: tutorial.description,
+                  nodes: tutorial.nodes,
+                  edges: tutorial.edges,
+                  status: 'draft',
+                  publishedVersion: null,
+                  publishedAt: null,
+                  revision: current.revision + 1,
+                  version: current.version + 1,
+                  updatedAt: now,
+                }
+              : workflow)
+          }
+          this.tutorialVersion = TUTORIAL_VERSION
+          changed = true
+        }
+      }
+      if (changed) {
+        await this.mutateWorkflows(() => ({ next, result: undefined }))
       }
       this.loaded = true
     })().catch(error => {
@@ -481,20 +551,25 @@ export class StudioStore {
     return this.readyPromise
   }
 
-  listWorkflows(): StudioWorkflow[] {
-    return [...this.workflows].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  listWorkflows(accountId?: string): StudioWorkflow[] {
+    return this.workflows
+      .filter(workflow => accountId === undefined || workflow.accountId === accountId)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
-  getWorkflow(id: string): StudioWorkflow | undefined {
-    return this.workflows.find(workflow => workflow.id === id)
+  getWorkflow(id: string, accountId?: string): StudioWorkflow | undefined {
+    return this.workflows.find(workflow => workflow.id === id
+      && (accountId === undefined || workflow.accountId === accountId))
   }
 
   async createWorkflow(input: CreateWorkflowInput): Promise<StudioWorkflow> {
     const name = normalizeName(input.name)
+    const accountId = normalizeAccountId(input.accountId)
     const description = typeof input.description === 'string'
       ? input.description.slice(0, STUDIO_MAX_DESCRIPTION)
       : ''
     const starter = createStarterGraph()
+    assertAccountGraph(accountId, starter.nodes, [])
     return this.mutateWorkflows(workflows => {
       if (workflows.length >= 100) {
         throw new StudioStoreError('invalid-input', '流程数量已达到上限')
@@ -502,6 +577,7 @@ export class StudioStore {
       const now = this.clock().toISOString()
       const workflow: StudioWorkflow = {
         id: `wf-${this.idFactory()}`,
+        accountId,
         name,
         description,
         status: 'draft',
@@ -520,7 +596,11 @@ export class StudioStore {
     })
   }
 
-  async updateWorkflow(id: string, input: UpdateWorkflowInput): Promise<StudioWorkflow> {
+  async updateWorkflow(
+    id: string,
+    input: UpdateWorkflowInput,
+    accountId?: string,
+  ): Promise<StudioWorkflow> {
     const revision = normalizeRevision(input.revision)
     for (const key of Object.keys(input)) {
       if (!['revision', 'name', 'description', 'nodes', 'edges', 'tools', 'config'].includes(key)) {
@@ -531,6 +611,9 @@ export class StudioStore {
       const index = workflows.findIndex(workflow => workflow.id === id)
       if (index < 0) throw new StudioStoreError('not-found', '流程不存在')
       const current = workflows[index] as StudioWorkflow
+      if (accountId !== undefined && current.accountId !== accountId) {
+        throw new StudioStoreError('not-found', '流程不存在')
+      }
       if (current.revision !== revision) {
         throw new StudioStoreError('revision-conflict', '流程已被其他页面修改', current)
       }
@@ -569,6 +652,7 @@ export class StudioStore {
         graphChanged = graphChanged
           || JSON.stringify(tools) !== JSON.stringify(current.tools)
       }
+      assertAccountGraph(current.accountId, nodes, tools)
       const name = input.name === undefined ? current.name : normalizeName(input.name)
       const description = input.description === undefined
         ? current.description
@@ -593,15 +677,23 @@ export class StudioStore {
     })
   }
 
-  async publishWorkflow(id: string, revisionValue: unknown): Promise<StudioWorkflow> {
+  async publishWorkflow(
+    id: string,
+    revisionValue: unknown,
+    accountId?: string,
+  ): Promise<StudioWorkflow> {
     const revision = normalizeRevision(revisionValue)
     return this.mutateWorkflows(workflows => {
       const index = workflows.findIndex(workflow => workflow.id === id)
       if (index < 0) throw new StudioStoreError('not-found', '流程不存在')
       const current = workflows[index] as StudioWorkflow
+      if (accountId !== undefined && current.accountId !== accountId) {
+        throw new StudioStoreError('not-found', '流程不存在')
+      }
       if (current.revision !== revision) {
         throw new StudioStoreError('revision-conflict', '流程已被其他页面修改', current)
       }
+      assertAccountGraph(current.accountId, current.nodes, current.tools)
       const validation = validateRunnableGraph(current.nodes, current.edges)
       if (!validation.ok) {
         throw new StudioStoreError('invalid-input', '流程还不能发布', current, validation.errors)
@@ -621,20 +713,42 @@ export class StudioStore {
     })
   }
 
-  async deleteWorkflow(id: string): Promise<void> {
+  async deleteWorkflow(id: string, accountId?: string): Promise<void> {
     await this.ready()
+    const workflow = this.getWorkflow(id, accountId)
+    if (workflow === undefined) throw new StudioStoreError('not-found', '流程不存在')
     const runs = await this.listRunRecords(500)
     const active = runs.find(run => run.workflowId === id && !isTerminalRun(run.status))
     if (active !== undefined) {
       throw new StudioStoreError('conflict', '流程还有未结束的运行，不能删除')
     }
     await this.mutateWorkflows(workflows => {
-      const next = workflows.filter(workflow => workflow.id !== id)
+      const next = workflows.filter(entry => entry.id !== id)
       if (next.length === workflows.length) {
         throw new StudioStoreError('not-found', '流程不存在')
       }
       return { next, result: undefined }
     })
+  }
+
+  async purgeAccount(accountId: string): Promise<{ workflows: number; runs: number }> {
+    await this.ready()
+    const workflows = this.listWorkflows(accountId)
+    const runs = (await this.listRunRecords(STUDIO_MAX_RUNS))
+      .filter(run => run.accountId === accountId)
+    if (runs.some(run => !isTerminalRun(run.status))) {
+      throw new StudioStoreError('conflict', '该账户还有未结束的运行，不能注销')
+    }
+    if (workflows.length > 0) {
+      await this.mutateWorkflows(all => ({
+        next: all.filter(workflow => workflow.accountId !== accountId),
+        result: undefined,
+      }))
+    }
+    for (const run of runs) {
+      await rm(this.runFile(run.id), { force: true })
+    }
+    return { workflows: workflows.length, runs: runs.length }
   }
 
   async createRun(run: StudioRun): Promise<StudioRun> {
@@ -676,7 +790,7 @@ export class StudioStore {
     }
   }
 
-  async listRuns(limit = 50): Promise<StudioRunSummary[]> {
+  async listRuns(accountId?: string, limit = 50): Promise<StudioRunSummary[]> {
     await this.ready()
     const entries = await readdir(this.runsDir, { withFileTypes: true })
     const summaries: StudioRunSummary[] = []
@@ -686,7 +800,9 @@ export class StudioStore {
         const raw = await readFile(join(this.runsDir, entry.name), 'utf8')
         const parsed = JSON.parse(raw) as unknown
         if (!isRecord(parsed) || parsed.formatVersion !== STUDIO_FORMAT_VERSION) continue
-        summaries.push(summarizeRun(assertRun(parsed.run)))
+        const run = assertRun(parsed.run)
+        if (accountId !== undefined && run.accountId !== accountId) continue
+        summaries.push(summarizeRun(run))
       } catch (error) {
         this.log?.(error)
       }
@@ -714,10 +830,11 @@ export class StudioStore {
     return runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit)
   }
 
-  async listTasks(): Promise<StudioTaskInboxItem[]> {
+  async listTasks(accountId?: string): Promise<StudioTaskInboxItem[]> {
     const runs = await this.listRunRecords()
     const items: StudioTaskInboxItem[] = []
     for (const run of runs) {
+      if (accountId !== undefined && run.accountId !== accountId) continue
       if (isTerminalRun(run.status)) continue
       for (const task of run.tasks) {
         if (task.status !== 'pending') continue
@@ -727,10 +844,13 @@ export class StudioStore {
     return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }
 
-  async bootstrap(): Promise<StudioBootstrap> {
+  async bootstrap(accountId?: string): Promise<StudioBootstrap> {
     await this.ready()
-    const [runs, tasks] = await Promise.all([this.listRuns(50), this.listTasks()])
-    return { workflows: this.listWorkflows(), runs, tasks }
+    const [runs, tasks] = await Promise.all([
+      this.listRuns(accountId, 50),
+      this.listTasks(accountId),
+    ])
+    return { workflows: this.listWorkflows(accountId), runs, tasks }
   }
 
   async activeRunForWorkflow(workflowId: string): Promise<StudioRun | undefined> {
@@ -738,10 +858,35 @@ export class StudioStore {
     return runs.find(run => run.workflowId === workflowId && !isTerminalRun(run.status))
   }
 
-  async findEventWorkflows(eventKey: string): Promise<StudioWorkflow[]> {
+  async findEventWorkflows(eventKey: string, accountId?: string): Promise<StudioWorkflow[]> {
     return this.workflows.filter(workflow => workflow.status === 'published'
+      && (accountId === undefined || workflow.accountId === accountId)
       && workflow.nodes.some(node => (node.typeId === 'source.event' || node.typeId === 'trigger.event')
         && node.fields.eventKey === eventKey))
+  }
+
+  private seededWorkflow(
+    input: { name: string; description: string; nodes: StudioNode[]; edges: StudioEdge[] },
+    accountId: string,
+    now: string,
+  ): StudioWorkflow {
+    return {
+      id: `wf-${this.idFactory()}`,
+      accountId,
+      name: input.name,
+      description: input.description,
+      status: 'draft',
+      revision: 1,
+      version: 1,
+      publishedVersion: null,
+      publishedAt: null,
+      nodes: input.nodes,
+      edges: input.edges,
+      tools: [],
+      config: [],
+      createdAt: now,
+      updatedAt: now,
+    }
   }
 
   private runFile(id: string): string {
@@ -754,7 +899,14 @@ export class StudioStore {
       rawText = await readFile(this.workflowsFile, 'utf8')
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return { workflows: [], existed: false, demoSeeded: false, rawText: '' }
+        return {
+          workflows: [],
+          existed: false,
+          demoSeeded: false,
+          guestTutorialSeeded: false,
+          tutorialVersion: 0,
+          rawText: '',
+        }
       }
       throw error
     }
@@ -787,6 +939,11 @@ export class StudioStore {
       workflows,
       existed: true,
       demoSeeded: parsed.demoSeeded === true,
+      guestTutorialSeeded: parsed.guestTutorialSeeded === true,
+      tutorialVersion: Number.isInteger(Number(parsed.tutorialVersion))
+        && Number(parsed.tutorialVersion) > 0
+        ? Number(parsed.tutorialVersion)
+        : 0,
       rawText,
     }
   }
@@ -804,6 +961,8 @@ export class StudioStore {
           formatVersion: STUDIO_FORMAT_VERSION,
           updatedAt,
           demoSeeded: true,
+          guestTutorialSeeded: this.guestTutorialSeeded,
+          tutorialVersion: this.tutorialVersion,
           workflows: next,
         }
         const text = `${JSON.stringify(file, undefined, 2)}\n`

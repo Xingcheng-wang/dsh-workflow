@@ -10,6 +10,7 @@ export interface TradeFlowConfig {
   maxBodyBytes: number
   heartbeatMs: number
   simulationStepMs: number
+  agentTimeoutMs?: number
   maxFileBytes: number
   llm?: {
     provider?: string
@@ -31,6 +32,7 @@ export const Config: Schema<TradeFlowConfig> = Schema.object({
     .default(1024 * 1024),
   heartbeatMs: Schema.natural().min(5_000).max(60_000).default(15_000),
   simulationStepMs: Schema.natural().min(0).max(5_000).default(600),
+  agentTimeoutMs: Schema.natural().min(10_000).max(1_800_000).default(300_000),
   maxFileBytes: Schema.natural()
     .min(1024)
     .max(20 * 1024 * 1024)

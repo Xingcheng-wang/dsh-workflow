@@ -174,14 +174,15 @@ export const NODE_TYPES: readonly NodeTypeDefinition[] = [
   },
   {
     id: 'source.sample',
-    label: '示例报价数据',
+    label: '外贸报价示例（演示）',
     category: 'source',
     primitive: 'event',
     mode: 'sample',
     icon: 'package',
     accent: 'var(--tf-run-await)',
-    description: '生成一组示例货代报价，用于演示择优与反馈；可替换成文件或接口信源。',
+    description: '生成一组货代报价示例数据，仅用于演示择优与复核；不是真实承运人数据源，也没有真实航运状态。',
     defaultTitle: '示例报价数据',
+    trade: true,
     fields: [
       field('datasetName', '数据集名称', 'text', { defaultValue: '货代报价示例' }),
       field('note', '说明', 'text'),
@@ -348,11 +349,13 @@ export const NODE_TYPES: readonly NodeTypeDefinition[] = [
     mode: 'once',
     icon: 'subflow',
     accent: 'var(--tf-steel)',
-    description: '调用另一个已发布流程，并等待它结束后继续。',
+    description: '调用当前账户里另一个已发布流程，传递输入并等待它结束后继续。',
     defaultTitle: '调用子流程',
-    available: false,
     fields: [
-      field('workflowId', '目标流程', 'text'),
+      field('workflowId', '目标流程', 'text', {
+        required: true,
+        help: '只能选择当前账户中已发布的流程；发布后才会出现在选择器里。',
+      }),
       field('note', '备注', 'text'),
     ],
   },
@@ -364,12 +367,26 @@ export const NODE_TYPES: readonly NodeTypeDefinition[] = [
     mode: 'foreach',
     icon: 'repeat',
     accent: 'var(--tf-steel)',
-    description: '对列表中的每一项执行子流程；v1 只支持有界集合。',
+    description: '对数组中的每一项顺序执行一个已发布子流程；支持 dataset.rows 或上游数组字段。',
     defaultTitle: '遍历执行',
-    available: false,
     fields: [
-      field('collection', '集合表达式', 'text'),
-      field('itemKey', '单项变量名', 'text', { defaultValue: 'item' }),
+      field('workflowId', '每项子流程', 'text', {
+        required: true,
+        help: '只能选择当前账户中已发布的流程；每项会作为 item 和单项变量传给子流程。',
+      }),
+      field('collection', '集合表达式', 'text', {
+        defaultValue: 'items',
+        help: '输入中的数组路径，例如 items、dataset.rows；dataset 会自动读取完整数据行。',
+      }),
+      field('itemKey', '单项变量名', 'text', {
+        defaultValue: 'item',
+        help: '子流程输入中的变量名，同时始终提供 item、index、total。',
+      }),
+      field('maxItems', '最大项数', 'number', {
+        defaultValue: 50,
+        min: 1,
+        max: 200,
+      }),
     ],
   },
   {
@@ -437,12 +454,64 @@ export const NODE_TYPES: readonly NodeTypeDefinition[] = [
     mode: 'task',
     icon: 'spark',
     accent: 'var(--tf-kind-agent)',
-    description: '由 Agent 处理一个任务；当前版本使用本地模拟适配器。',
+    description: '创建 DSH Agent 执行任务，可读取上游数据并调用已安装工具。',
     defaultTitle: 'Agent 任务',
     fields: [
       field('prompt', '任务提示词', 'textarea', {
         required: true,
-        placeholder: '描述 Agent 要做什么、输出什么。',
+        placeholder: '描述 Agent 要做什么、输出什么；可用 {{字段}} 引用上游数据。',
+      }),
+      field('expectedOutput', '产物要求', 'textarea', {
+        placeholder: '例如：生成 /work/report.md；返回修改文件清单、摘要和下一步建议。',
+        help: '明确写出要产出的文件、字段或验收标准，会随任务一起交给 Agent。',
+      }),
+      field('outputFormat', '交付格式', 'select', {
+        defaultValue: 'markdown',
+        options: [
+          { value: 'markdown', label: 'Markdown 文本' },
+          { value: 'json', label: 'JSON 结构化字段' },
+        ],
+        help: 'JSON 格式会校验并合并到下游输入，便于下一个节点直接引用。',
+      }),
+      field('outputFields', 'JSON 交接字段', 'text', {
+        placeholder: 'summary, artifacts, nextAction',
+        help: 'JSON 格式时必填；例如 summary、artifacts、decision。',
+      }),
+      field('agentPreset', '工作模式', 'text', {
+        placeholder: '留空使用 DSH 默认；例如 standard / minimal',
+        help: '工作模式决定 Agent 可用的工具；standard 通常包含工作区读写工具。',
+      }),
+      field('workspace', '工作目录', 'text', {
+        placeholder: '留空使用 DSH 当前工作目录；例如 D:/projects/customer-a',
+        help: 'Agent 读写文件和执行命令的根目录。',
+      }),
+      field('provider', '模型提供方', 'text', {
+        placeholder: '留空使用当前默认，例如 deepseek-official',
+        help: '与模型同时填写；留空时使用 DSH 当前默认模型。',
+      }),
+      field('model', '模型', 'text', {
+        placeholder: '留空使用当前默认，例如 deepseek-chat',
+        help: '与提供方同时填写；模型名由提供方决定。',
+      }),
+      field('reasoningEffort', '推理强度', 'text', {
+        placeholder: '留空使用模型默认；例如 off / low / high / max',
+        help: '使用模型提供方支持的强度 ID；不支持时运行会给出明确错误。',
+      }),
+      field('maxTokens', '最大输出 tokens', 'number', {
+        defaultValue: 0,
+        min: 0,
+        max: 131_072,
+        help: '0 表示使用模型默认值；需要限制时再填写。',
+      }),
+      field('allowQuestions', '允许 Agent 提问', 'boolean', {
+        defaultValue: true,
+        help: '开启后，Agent 调用 ask_user_question 会进入收件箱并暂停，回答后继续。',
+      }),
+      field('timeoutSeconds', '超时（秒）', 'number', {
+        defaultValue: 300,
+        min: 5,
+        max: 1_800,
+        help: '超过时间会取消本次 Agent 执行；默认 300 秒。',
       }),
       field('note', '备注', 'text'),
     ],
@@ -552,14 +621,15 @@ export const NODE_TYPES: readonly NodeTypeDefinition[] = [
   },
   {
     id: 'action.optimize',
-    label: '物流方案择优',
+    label: '外贸·物流择优',
     category: 'action',
     primitive: 'action',
     mode: 'optimize',
     icon: 'branch',
     accent: 'var(--tf-kind-auto)',
-    description: '按成本、时效、可靠性权重，从报价数据集中选出性价比最高的方案。',
+    description: '外贸工具：按成本、时效、可靠性权重，从报价数据集中选出性价比最高的方案。',
     defaultTitle: '物流方案择优',
+    trade: true,
     fields: [
       field('costWeight', '成本权重', 'number', { defaultValue: 0.5, min: 0, max: 1 }),
       field('transitWeight', '时效权重', 'number', { defaultValue: 0.3, min: 0, max: 1 }),
@@ -568,14 +638,15 @@ export const NODE_TYPES: readonly NodeTypeDefinition[] = [
   },
   {
     id: 'action.recheck',
-    label: '最优性复核',
+    label: '外贸·最优性复核',
     category: 'action',
     primitive: 'action',
     mode: 'recheck',
     icon: 'search',
     accent: 'var(--tf-kind-auto)',
-    description: '信息变动后重新评分，反馈当前方案是否仍是最优。',
+    description: '外贸工具：信息变动后重新评分，反馈当前方案是否仍是最优。',
     defaultTitle: '复核最优方案',
+    trade: true,
     fields: [
       field('simulateChange', '模拟信息变动', 'boolean', {
         defaultValue: false,
@@ -684,18 +755,19 @@ export const NODE_TYPES: readonly NodeTypeDefinition[] = [
   },
   {
     id: 'trade.quote',
-    label: '外贸·报价比较',
+    label: '外贸·报价比较（演示）',
     category: 'action',
     primitive: 'agent',
     mode: 'quote',
     icon: 'spark',
     accent: 'var(--tf-kind-agent)',
-    description: '汇总货代报价并给出推荐；当前用模拟数据演示。',
-    defaultTitle: '货代报价比较',
+    description: '基于内置样例生成报价并给出推荐；不连接真实货代，也不是真实报价。',
+    defaultTitle: '货代报价比较（演示）',
     trade: true,
     fields: [
       field('prompt', '比较要求', 'textarea', {
         defaultValue: '根据询盘数量与交期，比较三家货代的海运报价、时效与附加费，输出推荐方案。',
+        help: '演示节点只生成样例报价，不调用模型；此说明仅用于展示配置。',
       }),
       field('candidateCount', '候选货代数', 'number', { defaultValue: 3, min: 2, max: 5 }),
     ],
@@ -742,14 +814,14 @@ export const NODE_TYPES: readonly NodeTypeDefinition[] = [
   },
   {
     id: 'trade.shipment',
-    label: '外贸·出运登记',
+    label: '外贸·出运日志',
     category: 'action',
     primitive: 'action',
     mode: 'log',
     icon: 'ship',
     accent: 'var(--tf-kind-auto)',
-    description: '写入出运登记日志；真实舱单与承运人回写需另行接入。',
-    defaultTitle: '出运登记',
+    description: '只写入出运日志，不写舱单或承运人系统；真实回写需另行接入。',
+    defaultTitle: '出运日志',
     trade: true,
     fields: [
       field('message', '登记内容', 'text', {
@@ -939,8 +1011,9 @@ export function summarizeNode(node: StudioNode): string {
     case 'control.parallel':
       return '所有分支并行推进'
     case 'control.subflow':
+      return `调用 ${String(fields.workflowId ?? '') || '未选择流程'}`
     case 'control.foreach':
-      return '下一阶段开放'
+      return `遍历 ${String(fields.collection ?? 'items')} · 每项 ${String(fields.itemKey ?? 'item')}`
     case 'control.end':
       return fields.outcome === 'failure' ? '标记失败并结束' : '正常结束'
     case 'human.input':
@@ -1086,6 +1159,193 @@ export function createStarterGraph(): { nodes: StudioNode[]; edges: StudioEdge[]
     { id: 'e-start', from: 'n-trigger', to: 'n-end', fromPort: 'out' },
   ]
   return { nodes: layoutNodesCompact(nodes, edges), edges }
+}
+
+export function createTutorialWorkflowInput(): {
+  name: string
+  description: string
+  nodes: StudioNode[]
+  edges: StudioEdge[]
+} {
+  const nodes: StudioNode[] = [
+    createNode('source.manual', 'tutorial-start', { x: 0, y: 0 }, {
+      title: '从当前账户开始',
+      fields: {
+        note: '当前账户决定你能看到哪些流程和自定义工具；点右上角账户入口可以查看或切换。',
+      },
+    }),
+    createNode('human.input', 'tutorial-intake', { x: 0, y: 0 }, {
+      title: '确认账户与目标',
+      description: '打开「设置 → 账户与工具库」确认当前账户，再填写这次要完成的事情和是否需要审批。',
+      fields: {
+        instructions: '游客账户只有教学流程；登录 K 账户后会看到外贸流程和外贸工具。确认账户后，选择标准处理或审批路径。',
+        formFields: [
+          { key: 'accountName', label: '当前账户', type: 'text', required: true, placeholder: '例如：游客 / K' },
+          { key: 'task', label: '任务内容', type: 'text', required: true },
+          {
+            key: 'mode',
+            label: '处理方式',
+            type: 'select',
+            required: true,
+            defaultValue: 'standard',
+            options: [
+              { value: 'approval', label: '需要负责人审批' },
+              { value: 'standard', label: '标准处理，无需审批' },
+            ],
+          },
+        ],
+        noteLabel: '教学备注',
+      },
+    }),
+    createNode('control.exclusive', 'tutorial-mode-gate', { x: 0, y: 0 }, {
+      title: '选择处理路径',
+      description: '排他网关只选择一条路径；默认分支放在最后。',
+      fields: {
+        branches: [
+          { id: 'approval', label: '需要审批', field: 'mode', operator: 'equals', value: 'approval' },
+          {
+            id: 'standard',
+            label: '标准处理',
+            field: 'mode',
+            operator: 'equals',
+            value: 'standard',
+            isDefault: true,
+          },
+        ],
+      },
+    }),
+    createNode('human.approval', 'tutorial-approval', { x: 0, y: 0 }, {
+      title: '负责人审批',
+      description: '人工审批节点会暂停运行，任务进入收件箱；通过或退回后继续。',
+      fields: {
+        instructions: '检查任务是否符合预期，通过后进入并行执行；退回后记录原因。',
+        approveLabel: '通过任务',
+        rejectLabel: '退回修改',
+      },
+    }),
+    createNode('control.exclusive', 'tutorial-decision-gate', { x: 0, y: 0 }, {
+      title: '审批结果分流',
+      description: '读取人工审批输出的 decision 字段，区分通过与退回。',
+      fields: {
+        branches: [
+          { id: 'approved', label: '审批通过', field: 'decision', operator: 'equals', value: 'approved' },
+          {
+            id: 'rejected',
+            label: '退回修改',
+            field: 'decision',
+            operator: 'equals',
+            value: 'rejected',
+            isDefault: true,
+          },
+        ],
+      },
+    }),
+    createNode('control.parallel', 'tutorial-parallel', { x: 0, y: 0 }, {
+      title: '并行处理',
+      description: '通过审批后，同时生成执行建议并记录审批结果。',
+      fields: { note: '两条路径并行，最后汇聚。' },
+    }),
+    createNode('agent.task', 'tutorial-agent', { x: 0, y: 0 }, {
+      title: '生成执行建议',
+      description: '把已确认的任务交给 DSH Agent，生成下一步执行建议。',
+      fields: {
+        prompt: '根据已确认的任务和审批结果，生成下一步执行建议和检查清单。只做分析，不修改文件，不调用会产生外部副作用的工具。',
+      },
+    }),
+    createNode('action.log', 'tutorial-log', { x: 0, y: 0 }, {
+      title: '记录审批结果',
+      description: '动作节点把结果写入运行日志，不产生外部副作用。',
+      fields: {
+        message: '教学：审批已通过，执行建议已生成。',
+        level: 'info',
+      },
+    }),
+    createNode('control.parallel', 'tutorial-join', { x: 0, y: 0 }, {
+      title: '等待并行完成',
+      description: '并行汇聚节点等待两条路径都结束后再继续。',
+      fields: { note: '执行建议与审批日志都已记录。' },
+    }),
+    createNode('control.end', 'tutorial-end-approved', { x: 0, y: 0 }, {
+      title: '审批通过结束',
+      fields: { note: '教学流程完成：审批、并行执行和日志都已演示。' },
+    }),
+    createNode('human.input', 'tutorial-reject', { x: 0, y: 0 }, {
+      title: '记录退回原因',
+      description: '审批退回后由人工登记原因与下一步，再结束这条路径。',
+      fields: {
+        instructions: '记录退回原因和下一步动作，形成可追溯的处理记录。',
+        formFields: [
+          { key: 'reason', label: '退回原因', type: 'textarea', required: true },
+          { key: 'nextAction', label: '下一步', type: 'text', required: true },
+        ],
+        noteLabel: '退回备注',
+      },
+    }),
+    createNode('control.end', 'tutorial-end-rejected', { x: 0, y: 0 }, {
+      title: '退回结束',
+      fields: { note: '教学流程完成：已记录退回原因。' },
+    }),
+    createNode('action.set', 'tutorial-default', { x: 0, y: 0 }, {
+      title: '设置默认处理人',
+      description: '标准处理路径演示变量写入：把账户名写入运行变量 owner。',
+      fields: { name: 'owner', value: '{{accountName}}' },
+    }),
+    createNode('action.log', 'tutorial-standard-log', { x: 0, y: 0 }, {
+      title: '记录直接处理',
+      description: '标准处理路径写入一条日志并结束。',
+      fields: {
+        message: '教学：未触发审批，已设置默认处理人并记录任务。',
+        level: 'info',
+      },
+    }),
+    createNode('control.end', 'tutorial-end-standard', { x: 0, y: 0 }, {
+      title: '标准处理结束',
+      fields: { note: '教学流程完成：账户、任务和默认处理人已记录。' },
+    }),
+  ]
+  const edges: StudioEdge[] = [
+    { id: 'tutorial-e1', from: 'tutorial-start', to: 'tutorial-intake', fromPort: 'out' },
+    { id: 'tutorial-e2', from: 'tutorial-intake', to: 'tutorial-mode-gate', fromPort: 'out' },
+    {
+      id: 'tutorial-e3',
+      from: 'tutorial-mode-gate',
+      to: 'tutorial-approval',
+      fromPort: branchPortId('approval'),
+    },
+    {
+      id: 'tutorial-e4',
+      from: 'tutorial-mode-gate',
+      to: 'tutorial-default',
+      fromPort: branchPortId('standard'),
+    },
+    { id: 'tutorial-e5', from: 'tutorial-approval', to: 'tutorial-decision-gate', fromPort: 'out' },
+    {
+      id: 'tutorial-e6',
+      from: 'tutorial-decision-gate',
+      to: 'tutorial-parallel',
+      fromPort: branchPortId('approved'),
+    },
+    {
+      id: 'tutorial-e7',
+      from: 'tutorial-decision-gate',
+      to: 'tutorial-reject',
+      fromPort: branchPortId('rejected'),
+    },
+    { id: 'tutorial-e8', from: 'tutorial-parallel', to: 'tutorial-agent', fromPort: 'out' },
+    { id: 'tutorial-e9', from: 'tutorial-parallel', to: 'tutorial-log', fromPort: 'out' },
+    { id: 'tutorial-e10', from: 'tutorial-agent', to: 'tutorial-join', fromPort: 'out' },
+    { id: 'tutorial-e11', from: 'tutorial-log', to: 'tutorial-join', fromPort: 'out' },
+    { id: 'tutorial-e12', from: 'tutorial-join', to: 'tutorial-end-approved', fromPort: 'out' },
+    { id: 'tutorial-e13', from: 'tutorial-reject', to: 'tutorial-end-rejected', fromPort: 'out' },
+    { id: 'tutorial-e14', from: 'tutorial-default', to: 'tutorial-standard-log', fromPort: 'out' },
+    { id: 'tutorial-e15', from: 'tutorial-standard-log', to: 'tutorial-end-standard', fromPort: 'out' },
+  ]
+  return {
+    name: '新手教学 · 账户与完整流程',
+    description: '覆盖账户确认、人工输入、排他分支、人工审批、退回处理、并行执行、Agent、变量、日志和多个结束路径的完整教学案例。',
+    nodes: layoutNodesStructured(nodes, edges),
+    edges,
+  }
 }
 
 export function createDemoWorkflowInput(): {

@@ -6,22 +6,35 @@ import {
 } from '../../../shared/studio-registry'
 import { toolNodeType } from '../../../shared/studio-tools'
 import type { CustomToolDefinition, NodeCategory, NodeTypeDefinition } from '../../../shared/studio'
+import { STUDIO_ACCOUNT_DEMO_ID } from '../../../shared/studio-account'
 import { StudioIcon } from './StudioIcon'
 
 interface NodePaletteProps {
   tools: readonly CustomToolDefinition[]
+  accountId?: string
   onAdd: (typeId: string) => void
   onNewTool: () => void
   disabled?: boolean
 }
 
-export function NodePalette({ tools, onAdd, onNewTool, disabled = false }: NodePaletteProps) {
+export function NodePalette({
+  tools,
+  accountId,
+  onAdd,
+  onNewTool,
+  disabled = false,
+}: NodePaletteProps) {
   const [query, setQuery] = useState('')
   const [domain, setDomain] = useState<'all' | 'tools'>('all')
   const [closed, setClosed] = useState<ReadonlySet<NodeCategory>>(() => new Set())
 
+  const tradeAllowed = accountId === STUDIO_ACCOUNT_DEMO_ID
+  const baseTypes = useMemo(
+    () => NODE_TYPES.filter(type => type.trade !== true || tradeAllowed),
+    [tradeAllowed],
+  )
   const customTypes = useMemo(() => tools.map(toolNodeType), [tools])
-  const allTypes = useMemo(() => [...NODE_TYPES, ...customTypes], [customTypes])
+  const allTypes = useMemo(() => [...baseTypes, ...customTypes], [baseTypes, customTypes])
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase()
@@ -168,7 +181,9 @@ export function NodePalette({ tools, onAdd, onNewTool, disabled = false }: NodeP
                         </button>
                       </div>
                       <p className="tf-palette-subgroup__hint">
-                        把重复的动作逻辑定义成参数化工具；外贸系列是内置工具，可直接使用。
+                        {tradeAllowed
+                          ? '工具保存在当前账户；外贸系列是预置工具，可直接使用。'
+                          : '工具保存在当前账户；外贸节点和外贸工具只在 K 账户显示。'}
                       </p>
                       {toolItems.length === 0 ? (
                         <button type="button" className="tf-palette-subgroup__empty" onClick={onNewTool}>

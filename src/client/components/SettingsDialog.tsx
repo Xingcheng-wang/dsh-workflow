@@ -1,15 +1,29 @@
 import { useEffect, useId, useRef } from 'react'
+import type { StudioAccountSession } from '../../shared/studio-account'
 import { FONT_SCALE_OPTIONS } from '../ui-settings'
+import { AccountSettings } from './AccountSettings'
 
 interface SettingsDialogProps {
   readonly fontScale: number
+  readonly account?: StudioAccountSession
   onChange(value: number): void
+  onLogin?(name: string, password: string): Promise<void>
+  onRegister?(name: string, password: string): Promise<void>
+  onLogout?(): Promise<void>
+  onChangePassword?(currentPassword: string, newPassword: string): Promise<void>
+  onDeleteAccount?(password: string): Promise<void>
   onClose(): void
 }
 
 export function SettingsDialog({
   fontScale,
+  account,
   onChange,
+  onLogin,
+  onRegister,
+  onLogout,
+  onChangePassword,
+  onDeleteAccount,
   onClose,
 }: SettingsDialogProps) {
   const titleId = useId()
@@ -34,6 +48,24 @@ export function SettingsDialog({
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
+
+  const accountPanel = account !== undefined
+    && onLogin !== undefined
+    && onRegister !== undefined
+    && onLogout !== undefined
+    && onChangePassword !== undefined
+    && onDeleteAccount !== undefined
+    ? (
+        <AccountSettings
+          session={account}
+          onLogin={onLogin}
+          onRegister={onRegister}
+          onLogout={onLogout}
+          onChangePassword={onChangePassword}
+          onDeleteAccount={onDeleteAccount}
+        />
+      )
+    : null
 
   return (
     <div
@@ -63,6 +95,8 @@ export function SettingsDialog({
             ×
           </button>
         </div>
+
+        {accountPanel}
 
         <section className="tf-settings__section" aria-labelledby={`${titleId}-font`}>
           <div className="tf-settings__label">

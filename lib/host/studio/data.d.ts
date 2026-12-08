@@ -34,15 +34,15 @@ export declare class StudioDataStore {
     private readyPromise;
     constructor(options: StudioDataStoreOptions);
     ready(): Promise<void>;
-    saveFile(name: string, content: Buffer, mime: string): Promise<FileMeta>;
-    getFile(id: string): Promise<{
+    saveFile(name: string, content: Buffer, mime: string, accountId?: string): Promise<FileMeta>;
+    getFile(id: string, accountId?: string): Promise<{
         meta: FileMeta;
         content: Buffer;
     } | undefined>;
-    createDataset(input: CreateDatasetInput): Promise<DatasetMeta>;
-    listDatasets(limit?: number): Promise<DatasetMeta[]>;
-    getDataset(id: string): Promise<DatasetMeta | undefined>;
-    readDatasetRows(id: string): Promise<Record<string, unknown>[]>;
+    createDataset(input: CreateDatasetInput, accountId?: string): Promise<DatasetMeta>;
+    listDatasets(accountId?: string, limit?: number): Promise<DatasetMeta[]>;
+    getDataset(id: string, accountId?: string): Promise<DatasetMeta | undefined>;
+    readDatasetRows(id: string, accountId?: string): Promise<Record<string, unknown>[]>;
     writeArtifact(runId: string, name: string, content: string, mime: string): Promise<ArtifactMeta>;
     readArtifact(runId: string, name: string): Promise<{
         meta: ArtifactMeta;

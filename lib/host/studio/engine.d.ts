@@ -1,4 +1,5 @@
 import { type StudioRun, type StudioTask, type StudioTaskDecision, type StudioWait } from '../../shared/studio.js';
+import type { StudioAgentRunner } from './agent-runner.js';
 import { type StudioDataStore } from './data.js';
 import type { StudioStore } from './store.js';
 export type StudioEngineErrorCode = 'not-found' | 'invalid-state' | 'conflict' | 'invalid-input';
@@ -13,6 +14,8 @@ interface StudioEngineOptions {
     now?: () => Date;
     idFactory?: () => string;
     agentDelayMs?: number;
+    agentRunner?: StudioAgentRunner;
+    agentTimeoutMs?: number;
     schedulerMs?: number;
     log?: (error: unknown) => void;
 }
@@ -20,6 +23,13 @@ interface StartOptions {
     readonly triggerNodeId?: string;
     readonly startPayload?: Record<string, unknown>;
     readonly requireNoActiveRun?: boolean;
+    readonly accountId?: string;
+    readonly parentRunId?: string;
+    readonly parentNodeId?: string;
+    readonly parentIteration?: number;
+    readonly depth?: number;
+    readonly callStack?: readonly string[];
+    readonly deferDrain?: boolean;
 }
 export declare class StudioEngine {
     private readonly store;
@@ -27,9 +37,14 @@ export declare class StudioEngine {
     private readonly clock;
     private readonly idFactory;
     private readonly agentDelayMs;
+    private readonly agentRunner?;
+    private readonly agentTimeoutMs;
     private readonly schedulerMs;
     private readonly log?;
     private readonly chains;
+    private readonly runAborts;
+    private readonly cancelRequested;
+    private readonly pendingQuestions;
     private readonly scheduleDue;
     private scheduler;
     private started;
@@ -37,16 +52,31 @@ export declare class StudioEngine {
     start(): Promise<void>;
     stop(): void;
     startRun(workflowId: string, options?: StartOptions): Promise<StudioRun>;
-    startByEvent(eventKey: string, payload: unknown): Promise<StudioRun[]>;
+    startByEvent(eventKey: string, payload: unknown, accountId?: string): Promise<StudioRun[]>;
     decideTask(runId: string, taskId: string, decision: StudioTaskDecision, valuesInput: unknown, noteInput: unknown): Promise<StudioTask>;
-    receiveWait(runId: string, nodeId: string, payloadInput: unknown): Promise<StudioWait>;
+    receiveWait(runId: string, nodeId: string, payloadInput: unknown, simulated?: boolean): Promise<StudioWait>;
     cancelRun(runId: string): Promise<StudioRun>;
+    private cancelledRun;
+    private cleanupRunState;
+    private resumeParent;
+    private resumeSubflow;
+    private resumeForeach;
+    private childResult;
+    private childFailure;
+    private cancelChildRuns;
     schedulerTick(): Promise<void>;
     private resumeInterruptedRuns;
     private enqueue;
     private drain;
     private isReady;
     private executeNode;
+    private executeSubflow;
+    private executeForeach;
+    private resolveChildTarget;
+    private startChildRun;
+    private triggerChildRun;
+    private readCollection;
+    private foreachPayload;
     private readSourceData;
     private datasetPayload;
     private executeSet;
@@ -60,7 +90,12 @@ export declare class StudioEngine {
     private skipNode;
     private createTask;
     private normalizeTaskValues;
-    private simulateAgent;
+    private askAgentQuestion;
+    private answerAgentQuestion;
+    private rejectAgentQuestions;
+    private executeAgentNode;
+    private runAgent;
+    private simulateQuoteAgent;
     private executeCustomTool;
     private executeAction;
     private failNode;

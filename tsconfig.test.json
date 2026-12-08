@@ -16,6 +16,7 @@
     "src/index.ts",
     "src/host/**/*.ts",
     "src/shared/**/*.ts",
+    "src/client/panel-size.ts",
     "tests/**/*.ts",
     "vitest.config.ts"
   ]

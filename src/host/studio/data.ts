@@ -9,6 +9,7 @@ import type {
   DatasetMeta,
   FileMeta,
 } from '../../shared/studio-data.js'
+import { STUDIO_ACCOUNT_DEMO_ID } from '../../shared/studio-account.js'
 
 interface StudioDataStoreOptions {
   dir: string
@@ -225,12 +226,18 @@ export class StudioDataStore {
     return this.readyPromise
   }
 
-  async saveFile(name: string, content: Buffer, mime: string): Promise<FileMeta> {
+  async saveFile(
+    name: string,
+    content: Buffer,
+    mime: string,
+    accountId = STUDIO_ACCOUNT_DEMO_ID,
+  ): Promise<FileMeta> {
     await this.ready()
     const id = `file-${randomUUID()}`
     const createdAt = new Date().toISOString()
     const meta: FileMeta = {
       id,
+      accountId,
       name: safeName(name, 'upload.txt'),
       size: content.byteLength,
       mime,
@@ -244,10 +251,16 @@ export class StudioDataStore {
     return meta
   }
 
-  async getFile(id: string): Promise<{ meta: FileMeta; content: Buffer } | undefined> {
+  async getFile(
+    id: string,
+    accountId?: string,
+  ): Promise<{ meta: FileMeta; content: Buffer } | undefined> {
     if (!ID_PATTERN.test(id)) return undefined
     try {
       const meta = JSON.parse(await readFile(join(this.filesDir, `${id}.json`), 'utf8')) as FileMeta
+      if (accountId !== undefined && (meta.accountId ?? STUDIO_ACCOUNT_DEMO_ID) !== accountId) {
+        return undefined
+      }
       const content = await readFile(join(this.filesDir, `${id}.bin`))
       return { meta, content }
     } catch (error) {
@@ -256,7 +269,10 @@ export class StudioDataStore {
     }
   }
 
-  async createDataset(input: CreateDatasetInput): Promise<DatasetMeta> {
+  async createDataset(
+    input: CreateDatasetInput,
+    accountId = STUDIO_ACCOUNT_DEMO_ID,
+  ): Promise<DatasetMeta> {
     await this.ready()
     const id = `ds-${randomUUID()}`
     const columns = columnsFor(input.rows)
@@ -270,6 +286,7 @@ export class StudioDataStore {
     await writeFileAtomic(join(this.datasetsDir, `${id}.jsonl`), content, { mode: 0o600, dirMode: 0o700 })
     const meta: DatasetMeta = {
       id,
+      accountId,
       name: safeDatasetName(input.name),
       format: input.format,
       columns,
@@ -287,7 +304,7 @@ export class StudioDataStore {
     return meta
   }
 
-  async listDatasets(limit = 100): Promise<DatasetMeta[]> {
+  async listDatasets(accountId?: string, limit = 100): Promise<DatasetMeta[]> {
     await this.ready()
     const entries = await readdir(this.datasetsDir, { withFileTypes: true })
     const metas: DatasetMeta[] = []
@@ -295,6 +312,8 @@ export class StudioDataStore {
       if (!entry.isFile() || !entry.name.endsWith('.meta.json')) continue
       try {
         const parsed = JSON.parse(await readFile(join(this.datasetsDir, entry.name), 'utf8')) as DatasetMeta
+        if (accountId !== undefined
+          && (parsed.accountId ?? STUDIO_ACCOUNT_DEMO_ID) !== accountId) continue
         metas.push(parsed)
       } catch (error) {
         this.log?.(error)
@@ -305,18 +324,28 @@ export class StudioDataStore {
       .slice(0, Math.max(1, Math.min(limit, 500)))
   }
 
-  async getDataset(id: string): Promise<DatasetMeta | undefined> {
+  async getDataset(id: string, accountId?: string): Promise<DatasetMeta | undefined> {
     if (!ID_PATTERN.test(id)) return undefined
     try {
-      return JSON.parse(await readFile(join(this.datasetsDir, `${id}.meta.json`), 'utf8')) as DatasetMeta
+      const meta = JSON.parse(
+        await readFile(join(this.datasetsDir, `${id}.meta.json`), 'utf8'),
+      ) as DatasetMeta
+      if (accountId !== undefined && (meta.accountId ?? STUDIO_ACCOUNT_DEMO_ID) !== accountId) {
+        return undefined
+      }
+      return meta
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
       throw error
     }
   }
 
-  async readDatasetRows(id: string): Promise<Record<string, unknown>[]> {
+  async readDatasetRows(id: string, accountId?: string): Promise<Record<string, unknown>[]> {
     if (!ID_PATTERN.test(id)) throw new Error('dataset id is invalid')
+    if (accountId !== undefined) {
+      const meta = await this.getDataset(id, accountId)
+      if (meta === undefined) throw new Error('dataset not found')
+    }
     const text = await readFile(join(this.datasetsDir, `${id}.jsonl`), 'utf8')
     return text
       .split('\n')

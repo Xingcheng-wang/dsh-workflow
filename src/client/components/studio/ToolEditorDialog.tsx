@@ -18,7 +18,7 @@ interface ToolEditorDialogProps {
   initial?: CustomToolDefinition
   tools: readonly CustomToolDefinition[]
   onClose: () => void
-  onSave: (tool: CustomToolDefinition) => void
+  onSave: (tool: CustomToolDefinition) => Promise<void> | void
 }
 
 const PARAM_TYPES: ReadonlyArray<{ value: FormFieldType; label: string }> = [
@@ -45,6 +45,7 @@ export function ToolEditorDialog({ open, initial, tools, onClose, onSave }: Tool
   const [dryRun, setDryRun] = useState(true)
   const [parameters, setParameters] = useState<FormFieldDefinition[]>(DEFAULT_PARAMS)
   const [errors, setErrors] = useState<readonly string[]>([])
+  const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -60,6 +61,7 @@ export function ToolEditorDialog({ open, initial, tools, onClose, onSave }: Tool
     setDryRun(initial?.dryRun ?? true)
     setParameters(initial === undefined ? DEFAULT_PARAMS : [...initial.parameters])
     setErrors([])
+    setSaving(false)
   }, [initial, open])
 
   useEffect(() => {
@@ -87,7 +89,8 @@ export function ToolEditorDialog({ open, initial, tools, onClose, onSave }: Tool
     setParameters(current => [...current, { key, label: '新参数', type: 'text' }])
   }
 
-  const save = () => {
+  const save = async (): Promise<void> => {
+    if (saving) return
     const now = new Date().toISOString()
     let id = initial?.id ?? `tool-${crypto.randomUUID().slice(0, 8)}`
     if (initial === undefined) {
@@ -106,6 +109,8 @@ export function ToolEditorDialog({ open, initial, tools, onClose, onSave }: Tool
       urlTemplate,
       bodyTemplate,
       dryRun,
+      ...(initial?.trade === true ? { trade: true } : {}),
+      ...(initial?.builtin === true ? { builtin: true } : {}),
       version: (initial?.version ?? 0) + 1,
       createdAt: initial?.createdAt ?? now,
       updatedAt: now,
@@ -129,7 +134,15 @@ export function ToolEditorDialog({ open, initial, tools, onClose, onSave }: Tool
       setErrors(['参数键不能重复'])
       return
     }
-    onSave(parsed.value)
+    setSaving(true)
+    setErrors([])
+    try {
+      await onSave(parsed.value)
+    } catch (error) {
+      setErrors([error instanceof Error ? error.message : '保存失败'])
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -285,7 +298,7 @@ export function ToolEditorDialog({ open, initial, tools, onClose, onSave }: Tool
                     placeholder="根据 {{message}} 给出下一步建议。"
                     onChange={event => setPromptTemplate(event.target.value)}
                   />
-                  <span className="tf-field__help">当前版本用本地模拟器执行，不会调用真实模型。</span>
+                  <span className="tf-field__help">运行时会创建 DSH Agent，调用模型和已安装工具；需要审批的调用在自动运行中会被拒绝。</span>
                 </label>
               )}
             </section>
@@ -369,10 +382,15 @@ export function ToolEditorDialog({ open, initial, tools, onClose, onSave }: Tool
         </div>
 
         <footer className="tf-inbox__actions">
-          <button type="button" className="tf-button" onClick={onClose}>取消</button>
-          <button type="button" className="tf-button tf-button--primary" onClick={save}>
+          <button type="button" className="tf-button" onClick={onClose} disabled={saving}>取消</button>
+          <button
+            type="button"
+            className="tf-button tf-button--primary"
+            onClick={() => void save()}
+            disabled={saving}
+          >
             <StudioIcon name="check" size={14} />
-            {initial === undefined ? '保存工具' : '保存修改'}
+            {saving ? '保存中…' : initial === undefined ? '保存工具' : '保存修改'}
           </button>
         </footer>
       </section>

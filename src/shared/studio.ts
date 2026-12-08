@@ -164,6 +164,7 @@ export interface WorkflowConfigEntry {
 
 export interface StudioWorkflow {
   readonly id: string
+  readonly accountId: string
   readonly name: string
   readonly description: string
   readonly status: WorkflowStatus
@@ -224,6 +225,7 @@ export interface StudioWait {
   status: 'pending' | 'received' | 'cancelled'
   createdAt: string
   receivedAt: string | null
+  simulated?: boolean
 }
 
 export interface StudioRunNode {
@@ -252,6 +254,7 @@ export interface StudioGraphSnapshot {
 
 export interface StudioRun {
   id: string
+  accountId: string
   workflowId: string
   workflowName: string
   workflowVersion: number
@@ -265,6 +268,11 @@ export interface StudioRun {
   tasks: StudioTask[]
   waits: StudioWait[]
   logs: StudioRunLog[]
+  parentRunId?: string
+  parentNodeId?: string
+  parentIteration?: number
+  depth?: number
+  callStack?: string[]
   createdAt: string
   startedAt: string
   endedAt: string | null
@@ -313,6 +321,7 @@ export interface StudioErrorBody {
 export interface CreateWorkflowInput {
   readonly name: string
   readonly description?: string
+  readonly accountId?: string
 }
 
 export interface UpdateWorkflowInput {

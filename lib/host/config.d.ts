@@ -6,6 +6,7 @@ export interface TradeFlowConfig {
     maxBodyBytes: number;
     heartbeatMs: number;
     simulationStepMs: number;
+    agentTimeoutMs?: number;
     maxFileBytes: number;
     llm?: {
         provider?: string;

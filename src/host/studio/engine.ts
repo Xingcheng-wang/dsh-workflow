@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { extractJsonObject } from '../discovery/llm-parser.js'
 import { nodeTypeOf } from '../../shared/studio-registry.js'
 import { renderToolTemplate, toolHandlerLabel } from '../../shared/studio-tools.js'
 import { findTrigger, validateRunnableGraph } from '../../shared/studio-validate.js'
@@ -21,7 +22,13 @@ import {
   type StudioTask,
   type StudioTaskDecision,
   type StudioWait,
+  type StudioWorkflow,
 } from '../../shared/studio.js'
+import type {
+  StudioAgentAnswer,
+  StudioAgentQuestion,
+  StudioAgentRunner,
+} from './agent-runner.js'
 import { parseTabularText, type StudioDataStore } from './data.js'
 import type { StudioStore } from './store.js'
 
@@ -48,6 +55,8 @@ interface StudioEngineOptions {
   now?: () => Date
   idFactory?: () => string
   agentDelayMs?: number
+  agentRunner?: StudioAgentRunner
+  agentTimeoutMs?: number
   schedulerMs?: number
   log?: (error: unknown) => void
 }
@@ -56,10 +65,75 @@ interface StartOptions {
   readonly triggerNodeId?: string
   readonly startPayload?: Record<string, unknown>
   readonly requireNoActiveRun?: boolean
+  readonly accountId?: string
+  readonly parentRunId?: string
+  readonly parentNodeId?: string
+  readonly parentIteration?: number
+  readonly depth?: number
+  readonly callStack?: readonly string[]
+  readonly deferDrain?: boolean
+}
+
+const MAX_CALL_DEPTH = 8
+const MAX_FOREACH_ITEMS = 200
+
+interface ForeachLoopState {
+  readonly items: unknown[]
+  readonly input: Record<string, unknown>
+  readonly itemKey: string
+  readonly index: number
+  readonly results: unknown[]
+  readonly targetWorkflowId: string
+  readonly childRunId?: string
+}
+
+interface PendingAgentQuestion {
+  readonly run: StudioRun
+  readonly task: StudioTask
+  readonly questions: readonly StudioAgentQuestion[]
+  readonly resolve: (answer: StudioAgentAnswer) => void
+  readonly reject: (error: Error) => void
+}
+
+function getChildRunId(output: unknown): string | undefined {
+  if (!isRecord(output)) return undefined
+  if (typeof output.childRunId === 'string' && output.childRunId !== '') return output.childRunId
+  if (isRecord(output.loop) && typeof output.loop.childRunId === 'string'
+    && output.loop.childRunId !== '') return output.loop.childRunId
+  return undefined
+}
+
+function getLoopState(output: unknown): ForeachLoopState | undefined {
+  if (!isRecord(output) || !isRecord(output.loop)) return undefined
+  const loop = output.loop
+  if (!Array.isArray(loop.items) || !isRecord(loop.input)
+    || typeof loop.itemKey !== 'string' || typeof loop.targetWorkflowId !== 'string'
+    || !Number.isInteger(loop.index) || !Array.isArray(loop.results)) return undefined
+  return {
+    items: loop.items,
+    input: loop.input,
+    itemKey: loop.itemKey,
+    index: Number(loop.index),
+    results: loop.results,
+    targetWorkflowId: loop.targetWorkflowId,
+    ...(typeof loop.childRunId === 'string' ? { childRunId: loop.childRunId } : {}),
+  }
 }
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const MAX_TASK_NOTE = 4_000
+
+function isAgentQuestionTask(task: StudioTask): boolean {
+  return isRecord(task.payload) && task.payload.kind === 'agent-question'
+}
+
+function handoffFields(value: unknown): string[] {
+  const raw = typeof value === 'string' ? value : ''
+  return [...new Set(raw.split(/[,，\s]+/u)
+    .map(field => field.trim())
+    .filter(field => /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(field)))]
+    .slice(0, 24)
+}
 const MAX_HTTP_CHARS = 4_000
 
 function sleep(ms: number): Promise<void> {
@@ -272,9 +346,14 @@ export class StudioEngine {
   private readonly clock: () => Date
   private readonly idFactory: () => string
   private readonly agentDelayMs: number
+  private readonly agentRunner?: StudioAgentRunner
+  private readonly agentTimeoutMs: number
   private readonly schedulerMs: number
   private readonly log?: (error: unknown) => void
   private readonly chains = new Map<string, Promise<unknown>>()
+  private readonly runAborts = new Map<string, AbortController>()
+  private readonly cancelRequested = new Set<string>()
+  private readonly pendingQuestions = new Map<string, PendingAgentQuestion>()
   private readonly scheduleDue = new Map<string, number>()
   private scheduler: NodeJS.Timeout | undefined
   private started = false
@@ -285,6 +364,8 @@ export class StudioEngine {
     this.clock = options.now ?? (() => new Date())
     this.idFactory = options.idFactory ?? (() => randomUUID())
     this.agentDelayMs = Math.max(0, Math.min(options.agentDelayMs ?? 420, 5_000))
+    this.agentRunner = options.agentRunner
+    this.agentTimeoutMs = Math.max(5_000, Math.min(options.agentTimeoutMs ?? 300_000, 30 * 60_000))
     this.schedulerMs = Math.max(5_000, options.schedulerMs ?? 15_000)
     this.log = options.log
   }
@@ -308,7 +389,7 @@ export class StudioEngine {
 
   async startRun(workflowId: string, options: StartOptions = {}): Promise<StudioRun> {
     await this.store.ready()
-    const workflow = this.store.getWorkflow(workflowId)
+    const workflow = this.store.getWorkflow(workflowId, options.accountId)
     if (workflow === undefined) throw new StudioEngineError('not-found', '流程不存在')
     const validation = validateRunnableGraph(workflow.nodes, workflow.edges, options.triggerNodeId)
     if (!validation.ok) {
@@ -353,6 +434,7 @@ export class StudioEngine {
     }
     const run: StudioRun = {
       id: runId,
+      accountId: workflow.accountId,
       workflowId: workflow.id,
       workflowName: workflow.name,
       workflowVersion: workflow.version,
@@ -370,18 +452,30 @@ export class StudioEngine {
         level: 'info',
         text: `运行已创建 · v${workflow.version} · 信源：${trigger.title}`,
       }],
+      ...(options.parentRunId === undefined ? {} : { parentRunId: options.parentRunId }),
+      ...(options.parentNodeId === undefined ? {} : { parentNodeId: options.parentNodeId }),
+      ...(options.parentIteration === undefined ? {} : { parentIteration: options.parentIteration }),
+      depth: options.depth ?? 0,
+      callStack: [...(options.callStack ?? [workflow.id])],
       createdAt: now,
       startedAt: now,
       endedAt: null,
     }
+    this.runAborts.set(run.id, new AbortController())
     await this.store.createRun(run)
-    void this.enqueue(runId, () => this.drain(runId))
+    if (options.deferDrain !== true) {
+      void this.enqueue(runId, () => this.drain(runId))
+    }
     return run
   }
 
-  async startByEvent(eventKey: string, payload: unknown): Promise<StudioRun[]> {
+  async startByEvent(
+    eventKey: string,
+    payload: unknown,
+    accountId?: string,
+  ): Promise<StudioRun[]> {
     await this.store.ready()
-    const workflows = await this.store.findEventWorkflows(eventKey)
+    const workflows = await this.store.findEventWorkflows(eventKey, accountId)
     const started: StudioRun[] = []
     for (const workflow of workflows) {
       const trigger = workflow.nodes.find(node => nodeTypeOf(node)?.mode === 'event'
@@ -391,6 +485,7 @@ export class StudioEngine {
         const run = await this.startRun(workflow.id, {
           triggerNodeId: trigger.id,
           startPayload: { eventKey, payload },
+          ...(accountId === undefined ? {} : { accountId }),
         })
         started.push(run)
       } catch (error) {
@@ -407,6 +502,13 @@ export class StudioEngine {
     valuesInput: unknown,
     noteInput: unknown,
   ): Promise<StudioTask> {
+    const pendingQuestion = this.pendingQuestions.get(taskId)
+    if (pendingQuestion !== undefined) {
+      if (pendingQuestion.run.id !== runId) {
+        throw new StudioEngineError('invalid-input', 'Agent 提问不属于该运行')
+      }
+      return this.answerAgentQuestion(pendingQuestion, decision, valuesInput, noteInput)
+    }
     return this.enqueue(runId, async () => {
       const run = await this.requireRun(runId)
       if (isTerminalRun(run.status)) {
@@ -473,7 +575,12 @@ export class StudioEngine {
     })
   }
 
-  async receiveWait(runId: string, nodeId: string, payloadInput: unknown): Promise<StudioWait> {
+  async receiveWait(
+    runId: string,
+    nodeId: string,
+    payloadInput: unknown,
+    simulated = false,
+  ): Promise<StudioWait> {
     return this.enqueue(runId, async () => {
       const run = await this.requireRun(runId)
       if (isTerminalRun(run.status)) throw new StudioEngineError('invalid-state', '运行已经结束')
@@ -488,8 +595,14 @@ export class StudioEngine {
         ...payload,
         eventKey: wait.eventKey,
         receivedAt: now,
+        ...(simulated ? { simulated: true } : {}),
       }
-      const nextWait: StudioWait = { ...wait, status: 'received', receivedAt: now }
+      const nextWait: StudioWait = {
+        ...wait,
+        status: 'received',
+        receivedAt: now,
+        ...(simulated ? { simulated: true } : {}),
+      }
       const nextRun: StudioRun = {
         ...run,
         status: 'running',
@@ -501,10 +614,15 @@ export class StudioEngine {
             status: 'succeeded',
             endedAt: now,
             output,
-            logs: [...node.logs, `事件已到达：${wait.eventKey}`],
+            logs: [...node.logs, simulated ? `模拟事件已送达：${wait.eventKey}` : `事件已到达：${wait.eventKey}`],
           },
         },
-        logs: this.appendLog(run, 'info', `事件「${wait.eventKey}」已到达`, nodeId),
+        logs: this.appendLog(
+          run,
+          simulated ? 'warn' : 'info',
+          simulated ? `模拟事件「${wait.eventKey}」已送达` : `事件「${wait.eventKey}」已到达`,
+          nodeId,
+        ),
       }
       this.deliverFromNode(nextRun, nodeId, output)
       await this.store.saveRun(nextRun)
@@ -514,31 +632,201 @@ export class StudioEngine {
   }
 
   async cancelRun(runId: string): Promise<StudioRun> {
+    this.cancelRequested.add(runId)
+    this.rejectAgentQuestions(runId, '运行已取消')
+    this.runAborts.get(runId)?.abort(new Error('运行已取消'))
     return this.enqueue(runId, async () => {
       const run = await this.requireRun(runId)
-      if (isTerminalRun(run.status)) return run
-      const now = this.clock().toISOString()
-      const cancelled: StudioRun = {
-        ...run,
-        status: 'cancelled',
-        endedAt: now,
-        nodes: Object.fromEntries(Object.entries(run.nodes).map(([id, node]) => [
-          id,
-          node.status === 'succeeded' || node.status === 'failed' || node.status === 'skipped'
-            ? node
-            : { ...node, status: 'cancelled' as const, endedAt: now },
-        ])),
-        tasks: run.tasks.map(task => task.status === 'pending'
-          ? { ...task, status: 'cancelled' as const, decidedAt: now }
-          : task),
-        waits: run.waits.map(wait => wait.status === 'pending'
-          ? { ...wait, status: 'cancelled' as const }
-          : wait),
-        logs: this.appendLog(run, 'warn', '运行已取消'),
+      if (isTerminalRun(run.status)) {
+        this.cleanupRunState(runId)
+        return run
       }
+      const cancelled = this.cancelledRun(run)
       await this.store.saveRun(cancelled)
+      await this.cancelChildRuns(cancelled)
+      await this.resumeParent(cancelled)
+      this.cleanupRunState(runId)
       return cancelled
     })
+  }
+
+  private cancelledRun(run: StudioRun): StudioRun {
+    const now = this.clock().toISOString()
+    return {
+      ...run,
+      status: 'cancelled',
+      endedAt: now,
+      nodes: Object.fromEntries(Object.entries(run.nodes).map(([id, node]) => [
+        id,
+        node.status === 'succeeded' || node.status === 'failed' || node.status === 'skipped'
+          ? node
+          : { ...node, status: 'cancelled' as const, endedAt: now },
+      ])),
+      tasks: run.tasks.map(task => task.status === 'pending'
+        ? { ...task, status: 'cancelled' as const, decidedAt: now }
+        : task),
+      waits: run.waits.map(wait => wait.status === 'pending'
+        ? { ...wait, status: 'cancelled' as const }
+        : wait),
+      logs: this.appendLog(run, 'warn', '运行已取消'),
+    }
+  }
+
+  private cleanupRunState(runId: string): void {
+    this.runAborts.delete(runId)
+    this.cancelRequested.delete(runId)
+  }
+
+  private async resumeParent(child: StudioRun): Promise<void> {
+    if (child.parentRunId === undefined || child.parentNodeId === undefined) return
+    const parent = await this.store.getRun(child.parentRunId)
+    if (parent === undefined || isTerminalRun(parent.status)) return
+    const graphNode = parent.graph.nodes.find(node => node.id === child.parentNodeId)
+    if (graphNode === undefined) return
+    const type = nodeTypeOf(graphNode)
+    if (type === undefined) return
+    const state = parent.nodes[graphNode.id]
+    if (state === undefined || state.status !== 'running') return
+    if (getChildRunId(state.output) !== child.id) return
+    let waitForChild = false
+    try {
+      if (type.id === 'control.subflow') {
+        this.resumeSubflow(parent, graphNode, state, child)
+      } else if (type.id === 'control.foreach') {
+        waitForChild = await this.resumeForeach(parent, graphNode, state, child)
+      } else {
+        return
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.failNode(parent, graphNode.id, message)
+    }
+    await this.store.saveRun(parent)
+    if (!waitForChild && !isTerminalRun(parent.status)) {
+      void this.enqueue(parent.id, () => this.drain(parent.id))
+    }
+  }
+
+  private resumeSubflow(
+    parent: StudioRun,
+    node: StudioNode,
+    state: StudioRunNode,
+    child: StudioRun,
+  ): void {
+    if (child.status !== 'completed') {
+      this.failNode(parent, node.id, this.childFailure(child))
+      return
+    }
+    this.completeNode(parent, node.id, this.childResult(child))
+    const current = parent.nodes[node.id] as StudioRunNode
+    parent.nodes[node.id] = {
+      ...current,
+      logs: [...current.logs, `子流程完成：${child.workflowName}`],
+    }
+  }
+
+  private async resumeForeach(
+    parent: StudioRun,
+    node: StudioNode,
+    state: StudioRunNode,
+    child: StudioRun,
+  ): Promise<boolean> {
+    const loop = getLoopState(state.output)
+    if (loop === undefined || loop.childRunId !== child.id) return true
+    if (child.status !== 'completed') {
+      this.failNode(parent, node.id, this.childFailure(child))
+      return false
+    }
+    const results = [
+      ...loop.results,
+      {
+        index: loop.index,
+        item: loop.items[loop.index],
+        result: this.childResult(child),
+      },
+    ]
+    const nextIndex = loop.index + 1
+    if (nextIndex >= loop.items.length) {
+      this.completeNode(parent, node.id, {
+        ...loop.input,
+        iterations: results.length,
+        results,
+        targetWorkflowId: loop.targetWorkflowId,
+      })
+      const current = parent.nodes[node.id] as StudioRunNode
+      parent.nodes[node.id] = {
+        ...current,
+        logs: [...current.logs, `循环完成：${results.length} 项`],
+      }
+      return false
+    }
+    const target = this.store.getWorkflow(loop.targetWorkflowId, parent.accountId)
+    if (target === undefined || target.status !== 'published') {
+      throw new Error('循环目标的子流程不存在或不再发布')
+    }
+    const nextLoop: ForeachLoopState = {
+      ...loop,
+      index: nextIndex,
+      results,
+    }
+    const nextChild = await this.startChildRun(
+      parent,
+      node,
+      target,
+      this.foreachPayload(nextLoop, nextIndex),
+      nextIndex,
+    )
+    parent.nodes[node.id] = {
+      ...state,
+      status: 'running',
+      output: {
+        loop: { ...nextLoop, childRunId: nextChild.id },
+        childRunId: nextChild.id,
+        childWorkflowId: target.id,
+        childWorkflowName: target.name,
+        childStatus: nextChild.status,
+      },
+    }
+    this.triggerChildRun(nextChild.id)
+    return true
+  }
+
+  private childResult(child: StudioRun): Record<string, unknown> {
+    const outputs = child.graph.nodes
+      .filter(node => nodeTypeOf(node)?.primitive === 'end')
+      .map(node => child.nodes[node.id])
+      .filter((node): node is StudioRunNode => node !== undefined && node.status === 'succeeded')
+      .map(node => node.output)
+      .filter(isRecord)
+    return {
+      ...safeMerge(outputs),
+      childRunId: child.id,
+      childWorkflowId: child.workflowId,
+      childWorkflowName: child.workflowName,
+      childStatus: child.status,
+    }
+  }
+
+  private childFailure(child: StudioRun): string {
+    const failed = Object.values(child.nodes)
+      .find(node => node.status === 'failed' && node.error !== null)
+    return failed?.error
+      ?? `子流程「${child.workflowName}」${child.status === 'cancelled' ? '已取消' : '执行失败'}`
+  }
+
+  private async cancelChildRuns(run: StudioRun): Promise<void> {
+    const ids = new Set<string>()
+    for (const node of Object.values(run.nodes)) {
+      const childRunId = getChildRunId(node.output)
+      if (childRunId !== undefined && childRunId !== run.id) ids.add(childRunId)
+    }
+    for (const childRunId of ids) {
+      try {
+        await this.cancelRun(childRunId)
+      } catch (error) {
+        this.log?.(error)
+      }
+    }
   }
 
   async schedulerTick(): Promise<void> {
@@ -575,24 +863,60 @@ export class StudioEngine {
   private async resumeInterruptedRuns(): Promise<void> {
     const runs = await this.store.listRunRecords(500)
     for (const run of runs) {
+      if (run.status === 'awaiting-human' && run.tasks.some(task =>
+        task.status === 'pending' && isAgentQuestionTask(task))) {
+        const now = this.clock().toISOString()
+        const next: StudioRun = {
+          ...run,
+          status: 'failed',
+          endedAt: now,
+          tasks: run.tasks.map(task => task.status === 'pending' && isAgentQuestionTask(task)
+            ? { ...task, status: 'cancelled' as const, decidedAt: now }
+            : task),
+          nodes: Object.fromEntries(Object.entries(run.nodes).map(([id, node]) => [
+            id,
+            node.status === 'running'
+              ? {
+                  ...node,
+                  status: 'failed' as const,
+                  endedAt: now,
+                  error: '服务重启后 Agent 提问会话已丢失',
+                }
+              : node,
+          ])),
+          logs: this.appendLog(run, 'error', '服务重启，Agent 提问无法恢复，运行已失败'),
+        }
+        await this.store.saveRun(next)
+        continue
+      }
       if (run.status !== 'running') continue
-      const nodes = Object.fromEntries(Object.entries(run.nodes).map(([id, node]) => [
-        id,
-        node.status === 'running'
-          ? {
-              ...node,
-              status: 'pending' as const,
-              logs: [...node.logs, '服务重启，重新执行中断的节点'],
-            }
-          : node,
-      ]))
+      const nodes = Object.fromEntries(Object.entries(run.nodes).map(([id, node]) => {
+        if (node.status !== 'running') return [id, node]
+        const graphNode = run.graph.nodes.find(entry => entry.id === id)
+        const type = graphNode === undefined ? undefined : nodeTypeOf(graphNode)
+        if ((type?.id === 'control.subflow' || type?.id === 'control.foreach')
+          && getChildRunId(node.output) !== undefined) {
+          return [id, node]
+        }
+        return [id, {
+          ...node,
+          status: 'pending' as const,
+          logs: [...node.logs, '服务重启，重新执行中断的节点'],
+        }]
+      }))
       const next: StudioRun = {
         ...run,
         nodes,
         logs: this.appendLog(run, 'warn', '服务重启，已恢复中断的运行'),
       }
       await this.store.saveRun(next)
+      if (!this.runAborts.has(run.id)) this.runAborts.set(run.id, new AbortController())
       void this.enqueue(run.id, () => this.drain(run.id))
+    }
+    for (const run of runs) {
+      if (isTerminalRun(run.status) && run.parentRunId !== undefined) {
+        await this.resumeParent(run)
+      }
     }
   }
 
@@ -611,6 +935,7 @@ export class StudioEngine {
     let run = await this.store.getRun(runId)
     if (run === undefined || isTerminalRun(run.status)) return
     let changed = false
+    let waitingForChild = false
     for (;;) {
       if (isTerminalRun(run.status)) break
       const ready = run.graph.nodes.filter(node => this.isReady(run as StudioRun, node))
@@ -620,8 +945,20 @@ export class StudioEngine {
         const state = run.nodes[node.id]
         if (state === undefined || state.status !== 'pending') continue
         try {
-          await this.executeNode(run, node)
+          const skipSave = await this.executeNode(run, node)
+          if (skipSave === true) {
+            waitingForChild = true
+            break
+          }
         } catch (error) {
+          if (this.cancelRequested.has(run.id)) {
+            const cancelled = this.cancelledRun(run)
+            await this.store.saveRun(cancelled)
+            await this.cancelChildRuns(cancelled)
+            await this.resumeParent(cancelled)
+            this.cleanupRunState(run.id)
+            return
+          }
           const message = error instanceof Error ? error.message : String(error)
           const failedRun = this.failNode(run, node.id, message)
           run = failedRun
@@ -631,12 +968,18 @@ export class StudioEngine {
         await this.store.saveRun(run)
         changed = true
       }
+      if (waitingForChild) break
     }
+    if (waitingForChild) return
     if (!isTerminalRun(run.status)) {
       run = this.settle(run)
       changed = true
     }
     if (changed) await this.store.saveRun(run)
+    if (isTerminalRun(run.status)) {
+      await this.resumeParent(run)
+      this.cleanupRunState(run.id)
+    }
   }
 
   private isReady(run: StudioRun, node: StudioNode): boolean {
@@ -656,7 +999,7 @@ export class StudioEngine {
     return inputCount > 0
   }
 
-  private async executeNode(run: StudioRun, node: StudioNode): Promise<void> {
+  private async executeNode(run: StudioRun, node: StudioNode): Promise<boolean | void> {
     const type = nodeTypeOf(node)
     if (type === undefined) throw new Error(`未知节点类型：${node.typeId}`)
     const now = this.clock().toISOString()
@@ -671,10 +1014,13 @@ export class StudioEngine {
       logs: [...state.logs, '开始执行'],
     }
     this.appendLogInPlace(run, 'info', `开始执行「${node.title}」`, node.id)
+    // Persist the running state before awaiting slow work so the canvas and
+    // progress band show the current node instead of the previous snapshot.
+    await this.store.saveRun(run)
 
     if (type.category === 'source') {
       if (type.mode === 'file' || type.mode === 'http' || type.mode === 'dataset' || type.mode === 'sample') {
-        const payload = await this.readSourceData(node, type.mode, safeMerge(inputs))
+        const payload = await this.readSourceData(node, type.mode, safeMerge(inputs), run.accountId)
         this.completeNode(run, node.id, payload)
         return
       }
@@ -739,6 +1085,14 @@ export class StudioEngine {
       return
     }
 
+    if (type.id === 'control.subflow') {
+      return this.executeSubflow(run, node, inputs)
+    }
+
+    if (type.id === 'control.foreach') {
+      return this.executeForeach(run, node, inputs)
+    }
+
     if (type.primitive === 'end') {
       const merged = safeMerge(inputs)
       this.completeNode(run, node.id, merged, false)
@@ -763,9 +1117,16 @@ export class StudioEngine {
 
     if (type.primitive === 'agent') {
       const merged = safeMerge(inputs)
-      const output = node.tool?.handler === 'agent'
-        ? await this.executeCustomTool(node, merged)
-        : await this.simulateAgent(node, merged)
+      if (node.tool?.handler === 'agent') {
+        this.completeNode(run, node.id, await this.executeCustomTool(run, node, merged))
+        return
+      }
+      const output = node.typeId === 'trade.quote'
+        ? await this.simulateQuoteAgent(node, merged)
+        : await this.executeAgentNode(run, node, merged)
+      if (output.simulated === true) {
+        this.appendLogInPlace(run, 'warn', '模拟报价：未调用真实模型或货代系统', node.id)
+      }
       this.completeNode(run, node.id, output)
       return
     }
@@ -775,16 +1136,19 @@ export class StudioEngine {
       const output = type.mode === 'export'
         ? await this.executeExport(run, node, merged)
         : type.mode === 'optimize'
-          ? await this.executeOptimize(node, merged)
+          ? await this.executeOptimize(node, merged, run.accountId)
           : type.mode === 'recheck'
-            ? await this.executeRecheck(node, merged)
+            ? await this.executeRecheck(node, merged, run.accountId)
             : type.mode === 'set'
               ? this.executeSet(node, merged)
               : node.tool === undefined
           ? await this.executeAction(node, merged)
-          : await this.executeCustomTool(node, merged)
+          : await this.executeCustomTool(run, node, merged)
       if (node.tool?.handler === 'log' && typeof output.message === 'string') {
         this.appendLogInPlace(run, 'info', output.message, node.id)
+      }
+      if (output.dryRun === true) {
+        this.appendLogInPlace(run, 'warn', '试运行：没有发送真实请求', node.id)
       }
       this.completeNode(run, node.id, output)
       return
@@ -793,10 +1157,180 @@ export class StudioEngine {
     throw new Error(`「${type.label}」尚未开放执行`)
   }
 
+  private async executeSubflow(
+    run: StudioRun,
+    node: StudioNode,
+    inputs: readonly unknown[],
+  ): Promise<boolean> {
+    const target = this.resolveChildTarget(run, node)
+    const input = safeMerge(inputs)
+    const child = await this.startChildRun(run, node, target, input, 0)
+    const state = run.nodes[node.id] as StudioRunNode
+    run.nodes[node.id] = {
+      ...state,
+      status: 'running',
+      output: {
+        childRunId: child.id,
+        childWorkflowId: target.id,
+        childWorkflowName: target.name,
+        childStatus: child.status,
+      },
+    }
+    await this.store.saveRun(run)
+    this.triggerChildRun(child.id)
+    return true
+  }
+
+  private async executeForeach(
+    run: StudioRun,
+    node: StudioNode,
+    inputs: readonly unknown[],
+  ): Promise<boolean> {
+    const target = this.resolveChildTarget(run, node)
+    const input = safeMerge(inputs)
+    const allItems = await this.readCollection(node, input, run.accountId)
+    const maxItems = Math.max(
+      1,
+      Math.min(MAX_FOREACH_ITEMS, Number(node.fields.maxItems) || 50),
+    )
+    const items = allItems.slice(0, maxItems)
+    const itemKey = typeof node.fields.itemKey === 'string' && node.fields.itemKey.trim() !== ''
+      ? node.fields.itemKey.trim()
+      : 'item'
+    if (!/^[A-Za-z_][A-Za-z0-9_.-]{0,59}$/.test(itemKey)) {
+      throw new Error('单项变量名无效')
+    }
+    if (items.length === 0) {
+      this.completeNode(run, node.id, {
+        ...input,
+        iterations: 0,
+        results: [],
+        targetWorkflowId: target.id,
+        truncated: allItems.length > items.length,
+      })
+      return false
+    }
+    const loop: ForeachLoopState = {
+      items,
+      input,
+      itemKey,
+      index: 0,
+      results: [],
+      targetWorkflowId: target.id,
+    }
+    const child = await this.startChildRun(
+      run,
+      node,
+      target,
+      this.foreachPayload(loop, 0),
+      0,
+    )
+    const state = run.nodes[node.id] as StudioRunNode
+    run.nodes[node.id] = {
+      ...state,
+      status: 'running',
+      output: {
+        loop: { ...loop, childRunId: child.id },
+        childRunId: child.id,
+        childWorkflowId: target.id,
+        childWorkflowName: target.name,
+        childStatus: child.status,
+      },
+    }
+    await this.store.saveRun(run)
+    this.triggerChildRun(child.id)
+    return true
+  }
+
+  private resolveChildTarget(run: StudioRun, node: StudioNode): StudioWorkflow {
+    const workflowId = typeof node.fields.workflowId === 'string'
+      ? node.fields.workflowId.trim()
+      : ''
+    if (workflowId === '') throw new Error('请选择已发布的子流程')
+    const target = this.store.getWorkflow(workflowId, run.accountId)
+    if (target === undefined) throw new Error('子流程不存在或不属于当前账户')
+    if (target.status !== 'published') throw new Error('子流程目标必须先发布')
+    const callStack = run.callStack ?? [run.workflowId]
+    if (callStack.includes(target.id)) {
+      throw new Error(`子流程调用出现循环：${target.name}`)
+    }
+    if ((run.depth ?? 0) + 1 > MAX_CALL_DEPTH) {
+      throw new Error(`子流程嵌套超过 ${MAX_CALL_DEPTH} 层`)
+    }
+    return target
+  }
+
+  private async startChildRun(
+    parent: StudioRun,
+    node: StudioNode,
+    target: StudioWorkflow,
+    payload: Record<string, unknown>,
+    iteration: number,
+  ): Promise<StudioRun> {
+    return this.startRun(target.id, {
+      accountId: parent.accountId,
+      startPayload: payload,
+      requireNoActiveRun: false,
+      parentRunId: parent.id,
+      parentNodeId: node.id,
+      parentIteration: iteration,
+      depth: (parent.depth ?? 0) + 1,
+      callStack: [...(parent.callStack ?? [parent.workflowId]), target.id],
+      deferDrain: true,
+    })
+  }
+
+  private triggerChildRun(childRunId: string): void {
+    void this.enqueue(childRunId, () => this.drain(childRunId))
+  }
+
+  private async readCollection(
+    node: StudioNode,
+    input: Record<string, unknown>,
+    accountId: string,
+  ): Promise<unknown[]> {
+    const expression = typeof node.fields.collection === 'string'
+      && node.fields.collection.trim() !== ''
+      ? node.fields.collection.trim()
+      : 'items'
+    let value = readPath(input, expression)
+    if (value === undefined && expression === 'dataset.rows' && isDatasetMeta(input.dataset)) {
+      value = input.dataset
+    }
+    if (isDatasetMeta(value)) {
+      if (this.data === undefined) throw new Error('数据存储未启用，无法遍历数据集')
+      value = await this.data.readDatasetRows(value.id, accountId)
+    }
+    if (typeof value === 'string') {
+      try {
+        value = JSON.parse(value) as unknown
+      } catch {
+        throw new Error(`集合「${expression}」不是数组`)
+      }
+    }
+    if (isRecord(value) && Array.isArray(value.rows)) value = value.rows
+    if (!Array.isArray(value)) {
+      throw new Error(`集合「${expression}」不是数组；可用 dataset.rows 或上游数组字段`)
+    }
+    return value
+  }
+
+  private foreachPayload(loop: ForeachLoopState, index: number): Record<string, unknown> {
+    const item = loop.items[index]
+    return {
+      ...loop.input,
+      [loop.itemKey]: item,
+      item,
+      index,
+      total: loop.items.length,
+    }
+  }
+
   private async readSourceData(
     node: StudioNode,
     mode: 'file' | 'http' | 'dataset' | 'sample',
     input: Record<string, unknown>,
+    accountId: string,
   ): Promise<Record<string, unknown>> {
     const data = this.data
     if (data === undefined) throw new Error('数据存储未启用')
@@ -811,13 +1345,13 @@ export class StudioEngine {
         format: 'json',
         source: 'sample:quotes',
         truncated: false,
-      })
-      return this.datasetPayload(meta)
+      }, accountId)
+      return this.datasetPayload(meta, true)
     }
     if (mode === 'dataset') {
       const id = typeof node.fields.datasetId === 'string' ? node.fields.datasetId.trim() : ''
       if (id === '') throw new Error('数据源没有选择数据集')
-      const meta = await data.getDataset(id)
+      const meta = await data.getDataset(id, accountId)
       if (meta === undefined) throw new Error('数据集不存在或被删除')
       return this.datasetPayload(meta)
     }
@@ -838,7 +1372,7 @@ export class StudioEngine {
       const file = node.fields.sourceFile
       const fileId = isRecord(file) && typeof file.fileId === 'string' ? file.fileId : ''
       if (fileId === '') throw new Error('请先在检查器里上传数据文件')
-      const stored = await data.getFile(fileId)
+      const stored = await data.getFile(fileId, accountId)
       if (stored === undefined) throw new Error('上传的数据文件不存在')
       text = stored.content.toString('utf8')
       source = `file:${stored.meta.name}`
@@ -893,17 +1427,18 @@ export class StudioEngine {
       format: parsed.format,
       source,
       truncated: parsed.truncated,
-    })
+    }, accountId)
     return this.datasetPayload(meta)
   }
 
-  private datasetPayload(meta: DatasetMeta): Record<string, unknown> {
+  private datasetPayload(meta: DatasetMeta, simulated = false): Record<string, unknown> {
     return {
       dataset: meta,
       datasetId: meta.id,
       datasetName: meta.name,
       rowCount: meta.rowCount,
       columns: meta.columns,
+      ...(simulated ? { simulated: true } : {}),
     }
   }
 
@@ -927,12 +1462,13 @@ export class StudioEngine {
   private async executeOptimize(
     node: StudioNode,
     input: Record<string, unknown>,
+    accountId: string,
   ): Promise<Record<string, unknown>> {
     const dataset = input.dataset
     if (!isDatasetMeta(dataset) || this.data === undefined) {
       throw new Error('择优需要上游数据集')
     }
-    const rows = await this.data.readDatasetRows(dataset.id)
+    const rows = await this.data.readDatasetRows(dataset.id, accountId)
     const ranking = scoreQuotes(rows, quoteWeights(node))
     const best = ranking[0]
     if (best === undefined) throw new Error('报价数据集为空')
@@ -943,18 +1479,22 @@ export class StudioEngine {
       ranking: ranking.slice(0, 20),
       quoteCount: rows.length,
       policy: 'cost_transit_reliability',
+      ...(input.simulated === true || dataset.source.startsWith('sample:')
+        ? { simulated: true }
+        : {}),
     }
   }
 
   private async executeRecheck(
     node: StudioNode,
     input: Record<string, unknown>,
+    accountId: string,
   ): Promise<Record<string, unknown>> {
     const dataset = input.dataset
     if (!isDatasetMeta(dataset) || this.data === undefined) {
       throw new Error('复核需要上游数据集')
     }
-    const rows = await this.data.readDatasetRows(dataset.id)
+    const rows = await this.data.readDatasetRows(dataset.id, accountId)
     const previous = isRecord(input.best) ? input.best : undefined
     const previousId = typeof previous?.forwarder === 'string' ? previous.forwarder : ''
     const simulateChange = node.fields.simulateChange === true
@@ -988,8 +1528,13 @@ export class StudioEngine {
       changed,
       changePercent: simulateChange ? changePercent : 0,
       reason: changed
-        ? `信息变动后 ${best.forwarder} 的综合评分更低，需要更新方案。`
+        ? `${simulateChange ? '模拟信息变动后' : '信息变动后'} ${best.forwarder} 的综合评分更低，需要更新方案。`
         : '按当前权重复核，原方案仍为最优。',
+      ...(simulateChange
+        || input.simulated === true
+        || dataset.source.startsWith('sample:')
+        ? { simulated: true }
+        : {}),
     }
   }
 
@@ -1002,7 +1547,7 @@ export class StudioEngine {
     if (data === undefined) throw new Error('数据存储未启用')
     const dataset = input.dataset
     if (!isDatasetMeta(dataset)) throw new Error('上游没有可导出的数据集')
-    const rows = await data.readDatasetRows(dataset.id)
+    const rows = await data.readDatasetRows(dataset.id, run.accountId)
     const format = node.fields.format === 'json' ? 'json' : 'csv'
     const requested = renderToolTemplate(
       typeof node.fields.fileName === 'string' ? node.fields.fileName : '',
@@ -1029,6 +1574,9 @@ export class StudioEngine {
       dataset,
       artifact,
       exportedRows: rows.length,
+      ...(input.simulated === true || dataset.source.startsWith('sample:')
+        ? { simulated: true }
+        : {}),
     }
   }
 
@@ -1159,53 +1707,336 @@ export class StudioEngine {
     return values
   }
 
-  private async simulateAgent(
+  private async askAgentQuestion(
+    run: StudioRun,
+    node: StudioNode,
+    questions: readonly StudioAgentQuestion[],
+  ): Promise<StudioAgentAnswer> {
+    const now = this.clock().toISOString()
+    const form = parseFormFields(questions.map((question, index) => ({
+      key: `q${index}`,
+      label: question.header ?? question.question,
+      type: question.options === undefined || question.options.length === 0
+        ? 'textarea'
+        : question.multiSelect === true ? 'textarea' : 'select',
+      required: true,
+      ...(question.multiSelect === true ? { placeholder: '每行一个选项' } : {}),
+      ...(question.options === undefined || question.options.length === 0
+        ? {}
+        : { options: question.options.map(option => ({ value: option.label, label: option.label })) }),
+    })))
+    const task: StudioTask = {
+      id: `task-${this.idFactory()}`,
+      runId: run.id,
+      workflowId: run.workflowId,
+      workflowName: run.workflowName,
+      nodeId: node.id,
+      nodeTitle: `${node.title} · 提问`,
+      mode: 'input',
+      instructions: questions.map(question => [
+        question.question,
+        ...(question.detail === undefined ? [] : [question.detail]),
+      ].join('\n')).join('\n\n'),
+      form,
+      payload: {
+        kind: 'agent-question',
+        questions,
+      },
+      status: 'pending',
+      values: null,
+      note: '',
+      createdAt: now,
+      decidedAt: null,
+    }
+    const state = run.nodes[node.id] as StudioRunNode
+    run.tasks = [...run.tasks, task]
+    run.status = 'awaiting-human'
+    run.nodes[node.id] = {
+      ...state,
+      logs: [...state.logs, 'Agent 正在等待提问回答'],
+    }
+    run.logs = this.appendLog(
+      run,
+      'info',
+      `Agent 提问：${questions.map(question => question.question).join(' / ')}`,
+      node.id,
+    )
+    const answer = new Promise<StudioAgentAnswer>((resolve, reject) => {
+      this.pendingQuestions.set(task.id, { run, task, questions, resolve, reject })
+    })
+    try {
+      await this.store.saveRun(run)
+    } catch (error) {
+      this.pendingQuestions.delete(task.id)
+      throw error
+    }
+    return answer
+  }
+
+  private async answerAgentQuestion(
+    pending: PendingAgentQuestion,
+    decision: StudioTaskDecision,
+    valuesInput: unknown,
+    noteInput: unknown,
+  ): Promise<StudioTask> {
+    if (decision !== 'submitted') {
+      throw new StudioEngineError('invalid-input', 'Agent 提问需要提交回答')
+    }
+    const values = this.normalizeTaskValues(pending.task, valuesInput)
+    const note = typeof noteInput === 'string' ? clip(noteInput, MAX_TASK_NOTE) : ''
+    const now = this.clock().toISOString()
+    const answers = pending.questions.map((question, index) => {
+      const raw = values[`q${index}`]
+      const text = raw === undefined || raw === null ? '' : String(raw).trim()
+      const offered = question.options?.map(option => option.label) ?? []
+      if (offered.length === 0) {
+        return {
+          id: question.id,
+          selected: [] as string[],
+          ...(text === '' ? {} : { custom: text }),
+        }
+      }
+      const selected = question.multiSelect === true
+        ? text.split(/[\n,，]/).map(entry => entry.trim()).filter(entry => offered.includes(entry))
+        : offered.includes(text) ? [text] : []
+      return {
+        id: question.id,
+        selected,
+        ...(selected.length === 0 && text !== '' ? { custom: text } : {}),
+      }
+    })
+    const decidedTask: StudioTask = {
+      ...pending.task,
+      status: 'submitted',
+      values,
+      note,
+      decidedAt: now,
+    }
+    pending.run.tasks = pending.run.tasks.map(task => task.id === decidedTask.id ? decidedTask : task)
+    pending.run.status = 'running'
+    pending.run.logs = this.appendLog(pending.run, 'info', 'Agent 提问已回答，继续执行', pending.task.nodeId)
+    await this.store.saveRun(pending.run)
+    this.pendingQuestions.delete(pending.task.id)
+    pending.resolve({ answers })
+    return decidedTask
+  }
+
+  private rejectAgentQuestions(runId: string, message: string): void {
+    for (const [taskId, pending] of this.pendingQuestions) {
+      if (pending.run.id !== runId) continue
+      this.pendingQuestions.delete(taskId)
+      pending.reject(new Error(message))
+    }
+  }
+
+  private async executeAgentNode(
+    run: StudioRun,
+    node: StudioNode,
+    input: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const template = typeof node.fields.prompt === 'string' ? node.fields.prompt : ''
+    const prompt = renderToolTemplate(template, {
+      ...input,
+      ...node.fields,
+      config: run.config,
+    }).trim()
+    if (prompt === '') throw new Error('Agent 节点没有设置任务提示词')
+    return this.runAgent(run, node, prompt, input)
+  }
+
+  private async runAgent(
+    run: StudioRun,
+    node: StudioNode,
+    prompt: string,
+    input: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const runner = this.agentRunner
+    if (runner === undefined || !runner.available()) {
+      throw new Error('DSH Agent 服务不可用，Agent 节点没有执行；请确认模型与 Agent 服务已加载')
+    }
+    const configured = Number(node.fields.timeoutSeconds)
+    const timeoutMs = Number.isFinite(configured) && configured > 0
+      ? Math.max(5, Math.min(configured, 1_800)) * 1_000
+      : this.agentTimeoutMs
+    const context = (() => {
+      try {
+        return clip(JSON.stringify(input, null, 2), 20_000)
+      } catch {
+        return '{}'
+      }
+    })()
+    const allowQuestions = node.fields.allowQuestions !== false
+    const expectedOutput = typeof node.fields.expectedOutput === 'string'
+      ? node.fields.expectedOutput.trim()
+      : ''
+    const outputFormat = node.fields.outputFormat === 'json' ? 'json' : 'markdown'
+    const handoff = handoffFields(node.fields.outputFields)
+    const preset = typeof node.fields.agentPreset === 'string' ? node.fields.agentPreset.trim() : ''
+    const workspace = typeof node.fields.workspace === 'string' ? node.fields.workspace.trim() : ''
+    const delivery = outputFormat === 'json'
+      ? [
+          '交付格式：JSON。最终回复必须是一个 JSON 对象，不要 Markdown 代码围栏，不要夹带解释。',
+          ...(handoff.length === 0 ? [] : [`JSON 必须包含字段：${handoff.join(', ')}。`]),
+          '如果修改或生成了文件，把绝对路径放进 artifacts 数组。',
+        ]
+      : ['交付格式：Markdown 文本。可以直接写结论、清单和文件路径。']
+    const message = [
+      `你正在执行工作流「${run.workflowName}」中的节点「${node.title}」。`,
+      allowQuestions
+        ? '需要用户确认或缺少关键信息时，调用 ask_user_question；工作流会暂停并把问题送到收件箱。'
+        : '不要向用户提问；缺少信息时基于上游输入做合理假设并说明。',
+      '需要时调用可用工具。自动运行中需要人工审批的工具调用会被拒绝，不要请求交互式批准。',
+      ...(workspace === '' ? [] : [`工作目录：${workspace}`]),
+      ...(expectedOutput === '' ? [] : ['', '产物要求：', expectedOutput]),
+      '',
+      ...delivery,
+      '',
+      prompt,
+      '',
+      '上游输入：',
+      context,
+    ].join('\n')
+    const provider = typeof node.fields.provider === 'string' ? node.fields.provider.trim() : ''
+    const model = typeof node.fields.model === 'string' ? node.fields.model.trim() : ''
+    const reasoningEffort = typeof node.fields.reasoningEffort === 'string'
+      ? node.fields.reasoningEffort.trim()
+      : ''
+    const maxTokens = Number(node.fields.maxTokens)
+    let result: Awaited<ReturnType<StudioAgentRunner['run']>>
+    try {
+      result = await runner.run({
+        prompt: message,
+        title: node.title,
+        timeoutMs,
+        ...(preset === '' ? {} : { preset }),
+        ...(workspace === '' ? {} : { cwd: workspace }),
+        model: {
+          ...(provider === '' ? {} : { provider }),
+          ...(model === '' ? {} : { model }),
+          ...(reasoningEffort === '' ? {} : { reasoningEffort }),
+          ...(Number.isFinite(maxTokens) && maxTokens > 0 ? { maxTokens } : {}),
+        },
+        ...(this.runAborts.get(run.id) === undefined
+          ? {}
+          : { signal: this.runAborts.get(run.id)!.signal }),
+        ...(allowQuestions
+          ? { onQuestion: (questions: readonly StudioAgentQuestion[]) => this.askAgentQuestion(run, node, questions) }
+          : {}),
+        onLog: text => this.appendLogInPlace(run, 'info', text, node.id),
+      })
+    } catch (error) {
+      this.rejectAgentQuestions(
+        run.id,
+        error instanceof Error ? error.message : 'Agent 执行失败',
+      )
+      throw error
+    }
+    const modelLabel = `${result.model.provider}/${result.model.model}`
+      + (result.model.reasoningEffort === undefined ? '' : ` · ${result.model.reasoningEffort}`)
+    this.appendLogInPlace(
+      run,
+      'info',
+      `Agent 完成 · ${modelLabel} · ${result.toolCalls.length} 次工具调用`,
+      node.id,
+    )
+    this.appendLogInPlace(
+      run,
+      'info',
+      `Agent 输出：${clip(result.text, 800)}`,
+      node.id,
+    )
+    let structured: Record<string, unknown> | undefined
+    if (outputFormat === 'json') {
+      const raw = extractJsonObject(result.text)
+      if (raw === undefined) {
+        throw new Error('Agent 没有按约定返回 JSON 对象；请检查“交付格式”和提示词。')
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        throw new Error('Agent 返回的 JSON 无法解析；请检查模型输出。')
+      }
+      if (!isRecord(parsed)) throw new Error('Agent 返回的 JSON 必须是对象。')
+      const missing = handoff.filter(field => !(field in parsed))
+      if (missing.length > 0) {
+        throw new Error(`Agent 返回缺少交接字段：${missing.join('、')}`)
+      }
+      structured = parsed
+      this.appendLogInPlace(
+        run,
+        'info',
+        `Agent 交接字段：${handoff.length === 0 ? '自由 JSON' : handoff.join('、')}`,
+        node.id,
+      )
+    }
+    const reserved = new Set([
+      'agent', 'simulated', 'text', 'agentSessionId', 'model', 'toolCalls', 'reason', 'data',
+    ])
+    const fields: Record<string, unknown> = {}
+    if (structured !== undefined) {
+      for (const [key, value] of Object.entries(structured)) {
+        if (DANGEROUS_KEYS.has(key) || reserved.has(key)) continue
+        fields[key] = value
+      }
+    }
+    return {
+      agent: 'dsh',
+      simulated: false,
+      text: result.text,
+      agentSessionId: result.sessionId,
+      model: result.model,
+      toolCalls: result.toolCalls,
+      reason: result.reason,
+      ...(structured === undefined ? {} : { data: structured }),
+      ...fields,
+    }
+  }
+
+  private async simulateQuoteAgent(
     node: StudioNode,
     input: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     if (this.agentDelayMs > 0) await sleep(this.agentDelayMs)
-    if (node.typeId === 'trade.quote') {
-      const quantity = Number(input.quantity)
-      const count = Math.max(2, Math.min(5, Number(node.fields.candidateCount) || 3))
-      const carriers = ['HANJIN', 'SINOKOR', 'KMTC', 'COSCO', 'ONE']
-      const quotes = Array.from({ length: count }, (_, index) => {
-        const base = 1820 + (Number.isFinite(quantity) ? quantity % 9 : index) * 35
-        const freight = Math.round(base + index * 46)
-        const surcharge = 120 + index * 18
-        return {
-          id: `quote-${index + 1}`,
-          carrier: carriers[index] ?? `CARRIER-${index + 1}`,
-          freight,
-          surcharge,
-          total: freight + surcharge,
-          transitDays: 5 + index,
-          currency: 'USD',
-        }
-      })
-      const recommended = [...quotes].sort((a, b) => a.total - b.total)[0]
+    const quantity = Number(input.quantity)
+    const count = Math.max(2, Math.min(5, Number(node.fields.candidateCount) || 3))
+    const carriers = ['HANJIN', 'SINOKOR', 'KMTC', 'COSCO', 'ONE']
+    const quotes = Array.from({ length: count }, (_, index) => {
+      const base = 1820 + (Number.isFinite(quantity) ? quantity % 9 : index) * 35
+      const freight = Math.round(base + index * 46)
+      const surcharge = 120 + index * 18
       return {
-        simulated: true,
-        agent: 'local-simulator',
-        quotes,
-        recommended,
-        summary: `已比较 ${quotes.length} 家货代，模拟推荐 ${recommended?.carrier ?? '—'}（合计 USD ${recommended?.total ?? '—'}）。真实报价需接入货代系统。`,
+        id: `quote-${index + 1}`,
+        carrier: carriers[index] ?? `CARRIER-${index + 1}`,
+        freight,
+        surcharge,
+        total: freight + surcharge,
+        transitDays: 5 + index,
+        currency: 'USD',
       }
-    }
-    const prompt = typeof node.fields.prompt === 'string' ? node.fields.prompt : ''
+    })
+    const recommended = [...quotes].sort((a, b) => a.total - b.total)[0]
     return {
       simulated: true,
       agent: 'local-simulator',
-      text: `模拟 Agent 已完成：${clip(prompt, 160) || node.title}`,
+      quotes,
+      recommended,
+      summary: `已比较 ${quotes.length} 家货代，模拟推荐 ${recommended?.carrier ?? '—'}（合计 USD ${recommended?.total ?? '—'}）。真实报价需接入货代系统。`,
     }
   }
 
   private async executeCustomTool(
+    run: StudioRun,
     node: StudioNode,
     input: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const tool = node.tool
     if (tool === undefined) throw new Error('节点缺少自定义工具定义')
-    const values = { ...input, ...node.fields }
+    const values = { ...input }
+    for (const [key, value] of Object.entries(node.fields)) {
+      if (value === undefined || value === null || value === '') continue
+      values[key] = value
+    }
     const base = {
       tool: tool.name,
       toolId: tool.id,
@@ -1213,13 +2044,11 @@ export class StudioEngine {
       params: node.fields,
     }
     if (tool.handler === 'agent') {
-      if (this.agentDelayMs > 0) await sleep(this.agentDelayMs)
-      const prompt = renderToolTemplate(tool.promptTemplate, values) || tool.name
+      const prompt = renderToolTemplate(tool.promptTemplate, values).trim() || tool.name
       return {
         ...base,
         prompt,
-        simulated: true,
-        text: `模拟自定义工具「${tool.name}」已完成：${clip(prompt, 180)}`,
+        ...await this.runAgent(run, node, prompt, values),
       }
     }
     if (tool.handler === 'http') {

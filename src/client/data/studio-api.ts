@@ -1,11 +1,20 @@
 import {
+  STUDIO_ACCOUNT_DELETE_ROUTE,
+  STUDIO_ACCOUNT_LOGIN_ROUTE,
+  STUDIO_ACCOUNT_LOGOUT_ROUTE,
+  STUDIO_ACCOUNT_PASSWORD_ROUTE,
+  STUDIO_ACCOUNT_REGISTER_ROUTE,
+  STUDIO_ACCOUNT_ROUTE,
+  STUDIO_ACCOUNT_TOOLS_ROUTE,
   STUDIO_BOOTSTRAP_ROUTE,
   STUDIO_DATASETS_ROUTE,
   STUDIO_EVENTS_ROUTE,
   STUDIO_FILES_ROUTE,
+  STUDIO_MODELS_ROUTE,
   STUDIO_RUNS_ROUTE,
   STUDIO_TASKS_ROUTE,
   STUDIO_WORKFLOWS_ROUTE,
+  studioAccountToolRoute,
   studioDatasetRowsRoute,
   studioRunCancelRoute,
   studioRunRoute,
@@ -15,7 +24,12 @@ import {
   studioWorkflowRoute,
   studioWorkflowRunsRoute,
 } from '../../shared/routes'
+import type { StudioModelCatalog } from '../../shared/studio-agent'
 import type { DatasetMeta, FileMeta } from '../../shared/studio-data'
+import type {
+  StudioAccountSession,
+  StudioAccountToolResponse,
+} from '../../shared/studio-account'
 import type {
   CustomToolDefinition,
   StudioBootstrap,
@@ -91,6 +105,83 @@ async function request<T>(route: string, options: RequestOptions = {}): Promise<
 
 export async function fetchStudioBootstrap(signal?: AbortSignal): Promise<StudioBootstrap> {
   return request<StudioBootstrap>(STUDIO_BOOTSTRAP_ROUTE, { signal })
+}
+
+export async function fetchStudioModels(signal?: AbortSignal): Promise<StudioModelCatalog> {
+  const body = await request<{ catalog: StudioModelCatalog }>(STUDIO_MODELS_ROUTE, { signal })
+  return body.catalog
+}
+
+export async function fetchStudioAccount(signal?: AbortSignal): Promise<StudioAccountSession> {
+  return request<StudioAccountSession>(STUDIO_ACCOUNT_ROUTE, { signal })
+}
+
+export async function loginStudioAccount(
+  name: string,
+  password: string,
+): Promise<StudioAccountSession> {
+  return request<StudioAccountSession>(STUDIO_ACCOUNT_LOGIN_ROUTE, {
+    method: 'POST',
+    body: { name, password },
+  })
+}
+
+export async function registerStudioAccount(
+  name: string,
+  password: string,
+): Promise<StudioAccountSession> {
+  return request<StudioAccountSession>(STUDIO_ACCOUNT_REGISTER_ROUTE, {
+    method: 'POST',
+    body: { name, password },
+  })
+}
+
+export async function logoutStudioAccount(): Promise<StudioAccountSession> {
+  return request<StudioAccountSession>(STUDIO_ACCOUNT_LOGOUT_ROUTE, {
+    method: 'POST',
+    body: {},
+  })
+}
+
+export async function changeStudioAccountPassword(
+  accountId: string,
+  currentPassword: string,
+  newPassword: string,
+): Promise<StudioAccountSession> {
+  return request<StudioAccountSession>(STUDIO_ACCOUNT_PASSWORD_ROUTE, {
+    method: 'POST',
+    body: { accountId, currentPassword, newPassword },
+  })
+}
+
+export async function deleteStudioAccount(
+  accountId: string,
+  password: string,
+): Promise<StudioAccountSession> {
+  return request<StudioAccountSession>(STUDIO_ACCOUNT_DELETE_ROUTE, {
+    method: 'POST',
+    body: { accountId, password },
+  })
+}
+
+export async function saveStudioAccountTool(
+  accountId: string,
+  tool: CustomToolDefinition,
+): Promise<CustomToolDefinition> {
+  const body = await request<StudioAccountToolResponse>(STUDIO_ACCOUNT_TOOLS_ROUTE, {
+    method: 'POST',
+    body: { accountId, tool },
+  })
+  return body.tool
+}
+
+export async function deleteStudioAccountTool(
+  accountId: string,
+  toolId: string,
+): Promise<void> {
+  await request<void>(`${studioAccountToolRoute(toolId)}?accountId=${encodeURIComponent(accountId)}`, {
+    method: 'DELETE',
+  })
 }
 
 export async function fetchStudioWorkflows(signal?: AbortSignal): Promise<StudioWorkflow[]> {
@@ -195,10 +286,11 @@ export async function receiveStudioWait(
   runId: string,
   nodeId: string,
   payload: Record<string, unknown>,
+  simulated = true,
 ): Promise<StudioWait> {
   const body = await request<{ wait: StudioWait }>(studioWaitReceiveRoute(runId, nodeId), {
     method: 'POST',
-    body: { payload },
+    body: { payload, simulated },
   })
   return body.wait
 }

@@ -29,11 +29,21 @@ export const TRACKING_QUERY_ROUTE = `${API_BASE}/tracking/query`
 export const STUDIO_API_PREFIX = '/trade-flow-studio/api'
 export const STUDIO_API_BASE = STUDIO_API_PREFIX.slice(1)
 export const STUDIO_BOOTSTRAP_ROUTE = `${STUDIO_API_BASE}/bootstrap`
+export const STUDIO_MODELS_ROUTE = `${STUDIO_API_BASE}/models`
 export const STUDIO_WORKFLOWS_ROUTE = `${STUDIO_API_BASE}/workflows`
 export const STUDIO_RUNS_ROUTE = `${STUDIO_API_BASE}/runs`
 export const STUDIO_TASKS_ROUTE = `${STUDIO_API_BASE}/tasks`
 export const STUDIO_EVENTS_ROUTE = `${STUDIO_API_BASE}/events`
 export const STUDIO_FILES_ROUTE = `${STUDIO_API_BASE}/files`
+export const STUDIO_ACCOUNT_ROUTE = `${STUDIO_API_BASE}/account`
+export const STUDIO_ACCOUNT_LOGIN_ROUTE = `${STUDIO_ACCOUNT_ROUTE}/login`
+export const STUDIO_ACCOUNT_REGISTER_ROUTE = `${STUDIO_ACCOUNT_ROUTE}/register`
+export const STUDIO_ACCOUNT_LOGOUT_ROUTE = `${STUDIO_ACCOUNT_ROUTE}/logout`
+export const STUDIO_ACCOUNT_PASSWORD_ROUTE = `${STUDIO_ACCOUNT_ROUTE}/password`
+export const STUDIO_ACCOUNT_DELETE_ROUTE = `${STUDIO_ACCOUNT_ROUTE}/delete`
+export const STUDIO_ACCOUNT_TOOLS_ROUTE = `${STUDIO_ACCOUNT_ROUTE}/tools`
+export const studioAccountToolRoute = (id: string): string =>
+  `${STUDIO_ACCOUNT_TOOLS_ROUTE}/${encodeURIComponent(id)}`
 export const STUDIO_DATASETS_ROUTE = `${STUDIO_API_BASE}/datasets`
 export const studioDatasetRoute = (id: string): string =>
   `${STUDIO_DATASETS_ROUTE}/${encodeURIComponent(id)}`

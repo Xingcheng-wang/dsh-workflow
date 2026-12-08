@@ -29,18 +29,28 @@ import {
   type StudioWorkflow,
   type WorkflowConfigEntry,
 } from '../shared/studio'
+import { STUDIO_ACCOUNT_DEMO_ID, type StudioAccountSession } from '../shared/studio-account'
+import type { StudioModelCatalog } from '../shared/studio-agent'
 import { validateRunnableGraph } from '../shared/studio-validate'
 import {
   cancelStudioRun,
+  changeStudioAccountPassword,
   createStudioWorkflow,
   decideStudioTask,
+  deleteStudioAccount,
   deleteStudioWorkflow,
+  fetchStudioAccount,
   fetchStudioBootstrap,
+  fetchStudioModels,
   fetchStudioRun,
   fetchStudioRuns,
   fetchStudioTasks,
+  loginStudioAccount,
+  logoutStudioAccount,
   publishStudioWorkflow,
   receiveStudioWait,
+  registerStudioAccount,
+  saveStudioAccountTool,
   saveStudioWorkflow,
   startStudioRun,
   StudioApiError,
@@ -54,6 +64,7 @@ import { StudioInspector } from './components/studio/StudioInspector'
 import { StudioRail } from './components/studio/StudioRail'
 import { NodePalette } from './components/studio/NodePalette'
 import { RunDrawer } from './components/studio/RunDrawer'
+import { RunProgress } from './components/studio/RunProgress'
 import { TaskInbox } from './components/studio/TaskInbox'
 import { ToolEditorDialog } from './components/studio/ToolEditorDialog'
 
@@ -70,6 +81,10 @@ const RUN_STATUS_LABEL: Record<string, string> = {
   completed: '已完成',
   failed: '失败',
   cancelled: '已取消',
+}
+
+function accountInitial(name: string): string {
+  return Array.from(name.trim())[0]?.toUpperCase() ?? '游'
 }
 
 function pickRunForWorkflow(
@@ -96,6 +111,8 @@ export function StudioPage() {
   const ui = useUiSettings()
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadError, setLoadError] = useState<string>()
+  const [account, setAccount] = useState<StudioAccountSession>()
+  const [modelCatalog, setModelCatalog] = useState<StudioModelCatalog>()
   const [workflows, setWorkflows] = useState<StudioWorkflow[]>([])
   const [selectedId, setSelectedId] = useState<string>()
   const [workflow, setWorkflow] = useState<StudioWorkflow>()
@@ -135,6 +152,39 @@ export function StudioPage() {
 
   const updateRailWorkflow = useCallback((next: StudioWorkflow) => {
     setWorkflows(current => current.map(entry => entry.id === next.id ? next : entry))
+  }, [])
+
+  const applyAccountSession = useCallback(async (
+    next: StudioAccountSession,
+    reloadWorkflows: boolean,
+  ) => {
+    setAccount(next)
+    setToolEditorOpen(false)
+    setEditingTool(undefined)
+    if (!reloadWorkflows) return
+    setRailBusy(true)
+    try {
+      const data = await fetchStudioBootstrap()
+      setWorkflows([...data.workflows])
+      setRuns([...data.runs])
+      knownTaskIds.current = new Set(data.tasks.map(task => task.id))
+      setTasks([...data.tasks])
+      const first = data.workflows[0]
+      setSelectedId(first?.id)
+      setWorkflow(first)
+      workflowRef.current = first
+      setSelectedNodeId(undefined)
+      setFlowPanelOpen(false)
+      setInboxOpen(false)
+      setRunOpen(false)
+      setRun(undefined)
+      setRunId(first === undefined ? undefined : pickRunForWorkflow(data.runs, first.id)?.id)
+      dirtyRef.current = false
+      setDirty(false)
+      setSaveError(undefined)
+    } finally {
+      setRailBusy(false)
+    }
   }, [])
 
   const setWorkflowLocal = useCallback((
@@ -178,7 +228,13 @@ export function StudioPage() {
     setStatus('loading')
     setLoadError(undefined)
     try {
-      const data = await fetchStudioBootstrap()
+      const [data, accountData, catalog] = await Promise.all([
+        fetchStudioBootstrap(),
+        fetchStudioAccount(),
+        fetchStudioModels().catch(() => undefined),
+      ])
+      setAccount(accountData)
+      setModelCatalog(catalog)
       setWorkflows([...data.workflows])
       setRuns([...data.runs])
       knownTaskIds.current = new Set(data.tasks.map(task => task.id))
@@ -442,9 +498,9 @@ export function StudioPage() {
     if (current === undefined) return
     let node: StudioNode
     if (typeId.startsWith('tool.')) {
-      const tool = current.tools.find(entry => `tool.${entry.id}` === typeId)
+      const tool = account?.tools.find(entry => `tool.${entry.id}` === typeId)
       if (tool === undefined) {
-        toast('这项工具已被删除，请重新创建', 'warn')
+        toast('这项工具不在当前账户的工具库中，请重新创建或切换账户', 'warn')
         return
       }
       let toolNodeId = `n-${crypto.randomUUID().slice(0, 8)}`
@@ -455,6 +511,10 @@ export function StudioPage() {
     } else {
       const type = findNodeType(typeId)
       if (type === undefined) return
+      if (type.trade === true && account?.account.id !== STUDIO_ACCOUNT_DEMO_ID) {
+        toast('外贸节点只在 K 账户显示', 'warn')
+        return
+      }
       if (type.available === false) {
         toast(`${type.label} 将在下一阶段开放`, 'warn')
         return
@@ -473,7 +533,7 @@ export function StudioPage() {
     setWorkflowLocal({ ...current, nodes: [...current.nodes, node] })
     setSelectedNodeId(node.id)
     setFocusNode({ id: node.id, nonce: Date.now() })
-  }, [setWorkflowLocal, toast])
+  }, [account, setWorkflowLocal, toast])
 
   const addNodeAtCenter = useCallback((typeId: string) => {
     const current = workflowRef.current
@@ -513,23 +573,89 @@ export function StudioPage() {
     toast('已按流程结构重新排布')
   }, [setWorkflowLocal, toast])
 
-  const saveCustomTool = useCallback((tool: CustomToolDefinition) => {
+  const saveCustomTool = useCallback(async (tool: CustomToolDefinition) => {
+    if (account === undefined) throw new Error('账户尚未加载')
+    const saved = await saveStudioAccountTool(account.account.id, tool)
+    setAccount(current => {
+      if (current === undefined) return current
+      const index = current.tools.findIndex(entry => entry.id === saved.id)
+      const tools = index < 0
+        ? [...current.tools, saved]
+        : current.tools.map((entry, position) => position === index ? saved : entry)
+      const accounts = current.accounts.map(entry => entry.id === current.account.id
+        ? { ...entry, toolCount: tools.length }
+        : entry)
+      const currentSummary = accounts.find(entry => entry.id === current.account.id)
+        ?? { ...current.account, toolCount: tools.length }
+      return { ...current, account: currentSummary, accounts, tools }
+    })
     const current = workflowRef.current
-    if (current === undefined) return
-    const tools = [...current.tools.filter(entry => entry.id !== tool.id), tool]
-    const nodes = current.nodes.map(node => node.tool?.id === tool.id
-      ? {
-          ...node,
-          typeId: `tool.${tool.id}`,
-          tool,
-          title: node.title === node.tool.name ? tool.name : node.title,
-        }
-      : node)
-    setWorkflowLocal({ ...current, tools, nodes })
+    if (current !== undefined) {
+      const nodes = current.nodes.map(node => node.tool?.id === saved.id
+        ? {
+            ...node,
+            typeId: `tool.${saved.id}`,
+            tool: saved,
+            title: node.title === node.tool.name ? saved.name : node.title,
+          }
+        : node)
+      if (nodes.some((node, index) => node !== current.nodes[index])) {
+        setWorkflowLocal({ ...current, nodes })
+      }
+    }
     setToolEditorOpen(false)
     setEditingTool(undefined)
-    toast(`工具「${tool.name}」已保存，可从动作区拖入画布`)
-  }, [setWorkflowLocal, toast])
+    toast(`工具「${saved.name}」已保存到「${account.account.name}」`)
+  }, [account, setWorkflowLocal, toast])
+
+  const requireSavedBeforeSwitch = useCallback(async (): Promise<void> => {
+    if (!(await ensureSaved())) {
+      throw new Error('当前流程还有未保存的修改，请先处理保存错误')
+    }
+  }, [ensureSaved])
+
+  const loginAccount = useCallback(async (name: string, password: string) => {
+    await requireSavedBeforeSwitch()
+    const next = await loginStudioAccount(name, password)
+    await applyAccountSession(next, true)
+    toast(`已切换到「${next.account.name}」，流程与工具库已切换`)
+  }, [applyAccountSession, requireSavedBeforeSwitch, toast])
+
+  const registerAccount = useCallback(async (name: string, password: string) => {
+    await requireSavedBeforeSwitch()
+    const next = await registerStudioAccount(name, password)
+    await applyAccountSession(next, true)
+    toast(`账户「${next.account.name}」已创建，快创建第一个流程`)
+  }, [applyAccountSession, requireSavedBeforeSwitch, toast])
+
+  const logoutAccount = useCallback(async () => {
+    await requireSavedBeforeSwitch()
+    const next = await logoutStudioAccount()
+    await applyAccountSession(next, true)
+    toast('已退出到游客，只显示教学流程')
+  }, [applyAccountSession, requireSavedBeforeSwitch, toast])
+
+  const changeAccountPassword = useCallback(async (
+    currentPassword: string,
+    newPassword: string,
+  ) => {
+    if (account === undefined) throw new Error('账户尚未加载')
+    const next = await changeStudioAccountPassword(
+      account.account.id,
+      currentPassword,
+      newPassword,
+    )
+    await applyAccountSession(next, false)
+    toast('账户密码已更新')
+  }, [account, applyAccountSession, toast])
+
+  const deleteCurrentAccount = useCallback(async (password: string) => {
+    if (account === undefined) throw new Error('账户尚未加载')
+    await requireSavedBeforeSwitch()
+    const next = await deleteStudioAccount(account.account.id, password)
+    await applyAccountSession(next, true)
+    toast('账户已注销，当前为游客')
+  }, [account, applyAccountSession, requireSavedBeforeSwitch, toast])
 
   const deleteNode = useCallback((id: string) => {
     const current = workflowRef.current
@@ -797,6 +923,18 @@ export function StudioPage() {
               <span className="tf-top-action__label">{starting ? '启动中' : '运行'}</span>
             </button>
           )}
+          <button
+            type="button"
+            className="tf-account-chip"
+            onClick={() => setSettingsOpen(true)}
+            aria-label={`账户：${account?.account.name ?? '游客'}`}
+            title="账户与工具库"
+          >
+            <span className="tf-account-chip__avatar" aria-hidden="true">
+              {accountInitial(account?.account.name ?? '游客')}
+            </span>
+            <span className="tf-account-chip__name">{account?.account.name ?? '游客'}</span>
+          </button>
           <button type="button" className="tf-icon-button tf-top-icon" onClick={() => setSettingsOpen(true)} aria-label="设置" title="设置">
             <StudioIcon name="more" size={17} />
           </button>
@@ -809,7 +947,9 @@ export function StudioPage() {
       <div className="tf-studio-body">
         <aside className="tf-studio-left">
           <StudioRail
+            key={account?.account.id ?? 'loading'}
             workflows={workflows}
+            account={account?.account}
             selectedId={selectedId}
             runs={runs}
             busy={railBusy}
@@ -817,7 +957,8 @@ export function StudioPage() {
             onCreate={createWorkflow}
           />
           <NodePalette
-            tools={workflow?.tools ?? []}
+            tools={account?.tools ?? []}
+            accountId={account?.account.id}
             onAdd={addNodeAtCenter}
             onNewTool={() => {
               setEditingTool(undefined)
@@ -873,13 +1014,21 @@ export function StudioPage() {
                   </button>
                 </div>
               </div>
+              {currentRun !== undefined && (
+                <RunProgress
+                  run={currentRun}
+                  onOpenRun={() => setRunOpen(true)}
+                  onSelectNode={id => selectNode(id)}
+                />
+              )}
               <div className="tf-studio-stage">
                 <ReactFlowProvider>
                   <StudioCanvas
                     workflow={workflow}
                     nodes={workflow.nodes}
                     edges={workflow.edges}
-                    tools={workflow.tools}
+                    tools={account?.tools ?? []}
+                    accountId={account?.account.id}
                     selectedNodeId={selectedNodeId}
                     focusNode={focusNode}
                     layoutNonce={layoutNonce}
@@ -913,6 +1062,8 @@ export function StudioPage() {
         {workflow !== undefined && (
           <StudioInspector
             workflow={workflow}
+            workflows={workflows}
+            modelCatalog={modelCatalog}
             node={selectedNode}
             validation={validation}
             run={currentRun}
@@ -952,7 +1103,13 @@ export function StudioPage() {
       {settingsOpen && (
         <SettingsDialog
           fontScale={ui.settings.fontScale}
+          account={account}
           onChange={value => ui.setFontScale(value)}
+          onLogin={loginAccount}
+          onRegister={registerAccount}
+          onLogout={logoutAccount}
+          onChangePassword={changeAccountPassword}
+          onDeleteAccount={deleteCurrentAccount}
           onClose={() => setSettingsOpen(false)}
         />
       )}
@@ -960,7 +1117,7 @@ export function StudioPage() {
       <ToolEditorDialog
         open={toolEditorOpen}
         initial={editingTool}
-        tools={workflow?.tools ?? []}
+        tools={account?.tools ?? []}
         onClose={() => {
           setToolEditorOpen(false)
           setEditingTool(undefined)

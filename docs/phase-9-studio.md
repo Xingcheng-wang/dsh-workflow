@@ -14,8 +14,9 @@ with a registry-driven workflow Studio while keeping the plugin self-contained
   - `event`: manual, schedule and internal-event triggers; wait nodes.
   - `router`: exclusive gateway (one branch) and parallel gateway
     (fan-out/join).
-  - `call`: subflow and ForEach presets are visible as planned; not executable
-    in this phase.
+  - `call`: subflow and bounded ForEach presets (implemented in Phase 12;
+    child runs, published target checks, cycle/depth limits and sequential
+    iteration).
   - `end`: success/failure end.
   - `human`: input tasks and approvals.
   - `agent`: generic Agent task and trade quote comparison.
@@ -25,8 +26,8 @@ with a registry-driven workflow Studio while keeping the plugin self-contained
   through the graph. 动作·导出数据集 materializes a CSV/JSON artifact; the run
   panel lists datasets, preview rows and download links. Datasets, uploaded
   files and artifacts live under `studio/data/`.
-- **Trade presets**: 询盘登记, 报价比较, 报价审批, 单证收集, 订舱确认,
-  船位追踪（等待回传）, 出运登记, 异常处理, 物流复盘. Trade presets reuse the
+- **Trade presets**: 询盘登记, 报价比较（演示）, 报价审批, 单证收集, 订舱确认,
+  船位追踪（等待回传）, 出运日志, 异常处理, 物流复盘. Trade presets reuse the
   same primitives, so the engine switches on `primitive`, never on the id.
 - **Logistics decision pack**: 示例报价数据 → 物流方案择优 → 最优性复核 →
   排他网关（仍最优/需更新）→ 方案确认 → 物流监督等待 → 物流复盘 → 导出
@@ -93,16 +94,41 @@ active run. State is persisted per run under
   `decision` field (`approved` / `rejected` / `submitted`).
 - **Wait**: creates a persisted wait keyed by `eventKey`, moves the run to
   `awaiting-event`; delivering the event merges its payload and continues.
-- **Agent**: current local simulator. Trade quote comparison generates three
-  deterministic carrier quotes and marks the output `simulated: true`.
-  The UI and log explicitly say no real model was called.
+  The run-panel button is explicitly a simulation: the API receives
+  `simulated: true`, the wait/output records it, and the log says
+  **模拟事件已送达**. Integrations delivering real carrier events omit the flag.
+- **Agent**: creates a real child DSH Agent through `ctx.agents.create`,
+  mounts the selected DSH agent preset in `setup` (default `standard`, which
+  provides workspace file and command tools), submits the rendered prompt plus
+  upstream JSON, waits for the turn to finish, and records the final assistant
+  text and tool calls. Work mode, provider, model, reasoning effort, max tokens,
+  workspace and timeout are node settings; empty provider/model means the DSH
+  default. Approval requests are pinned to `never` so unattended runs cannot
+  hang on an interactive approval.
+- **Agent output contract**: 产物要求, 交付格式 (Markdown/JSON), and JSON 交接字段
+  are explicit node settings. JSON output is parsed and validated; declared
+  fields are merged into the downstream message, so the next node can reference
+  `{{summary}}`, `{{artifacts}}`, etc. Agent file artifacts are real paths under
+  the configured workspace and are returned in the `artifacts` array.
+- **Agent preview**: outputs render through the DSH client Markdown component,
+  with an expandable full-screen preview and structured JSON field cards.
+- **Agent questions**: when `ask_user_question` is allowed, the runner maps the
+  DSH user-question waterfall into a Studio inbox task. The run pauses in
+  `awaiting-human`; submitting the task resolves the pending question and the
+  Agent continues. The task payload is marked `agent-question`.
+- **Trade quote demo**: trade quote comparison still generates deterministic
+  sample quotes and marks the output `simulated: true`; it is not a real
+  carrier feed. Sample data, simulated event delivery and dry-run HTTP tools
+  are also labelled in the run panel.
 - **Action**: log writes a run-log entry. HTTP defaults to `dryRun: true` and
   only sends a request when `dryRun` is explicitly off; http/https only,
   15 s default timeout, bounded response text.
 - **Custom tools**: a node whose `tool` snapshot exists resolves to a generated
   node type. `log` tools render their message template and append it to the run
   log; `http` tools render method/URL/body templates and honor the tool's
-  dry-run flag; `agent` tools run the local simulator with the rendered prompt.
+  dry-run flag; `agent` tools create a real DSH Agent with the rendered prompt
+  and support the same question bridge when the host exposes
+  `ask_user_question`.
   Templates use `{{parameterKey}}` and can read upstream message fields as well
   as the node's own parameter values.
 - **Failure**: a node error cancels other active nodes/tasks/waits and marks the
@@ -113,8 +139,9 @@ active run. State is persisted per run under
   checked every 15 s; one active run per workflow is enforced.
 - **Internal event**: `POST /trade-flow-studio/api/events` starts published
   workflows whose event trigger matches `eventKey`.
-- **v1 loop boundary**: graph cycles are rejected. Use bounded ForEach or node
-  retry in a later phase; no arbitrary back-edges.
+- **Loop boundary**: arbitrary graph back-edges are rejected. Use a bounded
+  ForEach or a published subflow; unbounded While/Until loops are not
+  supported.
 
 ## API
 
@@ -160,7 +187,10 @@ the atomic-write utility; files are mode `0600`, directories `0700`.
 - `src/shared/studio-validate.ts` — runnable/publish validation.
 - `src/host/studio/store.ts` — workflow and run persistence.
 - `src/host/studio/engine.ts` — graph execution, inbox, waits, scheduler,
-  recovery, simulated Agent, log/HTTP actions.
+  recovery, Agent question bridge, log/HTTP actions.
+- `src/host/studio/agent-runner.ts` — real child DSH Agent creation, model and
+  reasoning settings, tool-call capture, timeout/cancellation, question
+  callback and cleanup.
 - `src/host/studio/api.ts` — owner-only routes.
 - `src/client/StudioPage.tsx` — page controller, autosave, run polling.
 - `src/client/components/studio/*` — rail, palette, canvas, node card, edge,
@@ -218,14 +248,25 @@ Verified in the internal DSH browser on 2026-12-08:
 12. Added and autosaved `defaultMarket=韩国` in 流程设置 → 流程配置; the Host
     persisted it and new runs snapshot it into `run.config` (engine test also
     verifies `{{config.defaultMarket}}` and the 设置变量 action).
-13. `npm run check:all` passed: host/client typecheck, 229 tests, host and client
-    builds.
+13. Final `npm run check:all` passed: host/client typecheck, 270 tests,
+    host and client builds. The final guest tutorial has 15 nodes and covers
+    account context, human intake, exclusive routing, approval and rejection,
+    parallel execution, an Agent task, runtime variables, logs and two endings.
 
 ## Deliberate limits / next
 
-- Agent execution is a local simulator; real DSH sessions and carrier/tracking
-  adapters are the next integration step.
-- Subflow and ForEach presets are listed but disabled.
+- Generic Agent nodes and custom Agent tools run real DSH Agents. The trade
+  quote preset is still a deterministic demo and is labelled as such; real
+  carrier quote/tracking adapters remain a later integration step.
+- Approval requests inside a workflow Agent are pinned to `never`. Enabling
+  interactive approvals is not exposed yet; only `ask_user_question` can pause
+  the run through the inbox.
+- Agent questions are live-only. A Host restart fails the affected run with a
+  clear message because the child Agent session cannot be resumed or answered.
+- Subflow and ForEach are implemented with same-account published targets,
+  bounded child runs, cycle/depth checks, cancellation propagation and parent
+  result aggregation. They do not support arbitrary graph cycles or unbounded
+  While/Until loops.
 - Custom tools support log / HTTP / Agent handlers only; there is no arbitrary
   script execution. HTTP is dry-run by default and there is no credential store
   yet.
@@ -239,7 +280,8 @@ Verified in the internal DSH browser on 2026-12-08:
   streaming and large-file spill are the next data step. There is one source
   per flow in this phase.
 - The feedback demo is a single recheck pass; changed cases stop at 更新物流方案
-  and wait for the next run. Graph-level bounded loops/ForEach are next.
+  and wait for the next run. Bounded ForEach is available for batch work, but
+  arbitrary graph cycles and unbounded While/Until loops remain unsupported.
 - Config values are plain workflow fields and appear in run snapshots; a
   secret store is not implemented yet.
 - One active run per workflow; schedule state is in-memory and resets on Host

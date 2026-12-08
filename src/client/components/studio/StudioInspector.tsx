@@ -21,13 +21,18 @@ import {
   portsForNode,
 } from '../../../shared/studio-registry'
 import { TOOL_HANDLER_LABELS } from '../../../shared/studio-tools'
+import type { StudioModelCatalog, StudioModelChoice } from '../../../shared/studio-agent'
 import type { StudioFileValue } from '../../../shared/studio-data'
 import { uploadStudioFile } from '../../data/studio-api'
 import type { RunnableValidation } from '../../../shared/studio-validate'
+import { AgentOutput, readAgentOutput } from './AgentOutput'
+import { PanelResizeHandle, usePanelSize } from './PanelResizeHandle'
 import { StudioIcon } from './StudioIcon'
 
 interface StudioInspectorProps {
   workflow: StudioWorkflow
+  workflows?: readonly StudioWorkflow[]
+  modelCatalog?: StudioModelCatalog
   node?: StudioNode
   validation: RunnableValidation
   run?: StudioRun
@@ -46,6 +51,8 @@ interface StudioInspectorProps {
   onRun: () => void
   onCancelRun: () => void
 }
+
+const AGENT_MODEL_KEYS = new Set(['provider', 'model', 'reasoningEffort', 'agentPreset'])
 
 const OPERATOR_LABELS: Record<BranchOperator, string> = {
   equals: '等于',
@@ -94,12 +101,27 @@ function optionsText(options: readonly { value: string; label: string }[] | unde
 
 export function StudioInspector(props: StudioInspectorProps) {
   const {
-    workflow, node, validation, run, activeRun, saving,
+    workflow, workflows = [], modelCatalog, node, validation, run, activeRun, saving,
     onUpdateNode, onDeleteNode, onUpdateWorkflow, onUpdateConfig, onDeleteWorkflow, onEditTool,
     onOpenRun, onOpenInbox, onClose, running, onRun, onCancelRun,
   } = props
   const [confirmDeleteNode, setConfirmDeleteNode] = useState(false)
   const [confirmDeleteWorkflow, setConfirmDeleteWorkflow] = useState(false)
+  const panel = usePanelSize({
+    axis: 'x',
+    storageKey: 'inspector-width',
+    defaultSize: 326,
+    min: 280,
+    label: '调节右侧面板宽度',
+    controls: 'tf-studio-inspector',
+    max: element => {
+      const parentWidth = element.parentElement?.clientWidth ?? 1400
+      const available = parentWidth <= 1700
+        ? parentWidth * 0.92
+        : parentWidth - 460
+      return Math.max(280, Math.min(620, available))
+    },
+  })
   const type = node === undefined ? undefined : nodeTypeOf(node)
   const category = type === undefined ? undefined : CATEGORY_META[type.category]
 
@@ -134,7 +156,14 @@ export function StudioInspector(props: StudioInspectorProps) {
       ? 0
       : Object.values(run.nodes).filter(entry => entry.status === 'succeeded').length
     return (
-      <aside className="tf-inspector tf-inspector--flow" aria-label="流程设置">
+      <aside
+        ref={panel.panelRef}
+        id="tf-studio-inspector"
+        className="tf-inspector tf-inspector--flow"
+        aria-label="流程设置"
+        style={panel.style}
+      >
+        <PanelResizeHandle edge="left" panel={panel} />
         <header className="tf-inspector__head">
           <div className="tf-inspector__eyebrow">Workflow</div>
           <h2>流程设置</h2>
@@ -288,7 +317,14 @@ export function StudioInspector(props: StudioInspectorProps) {
   const fields = node.fields
 
   return (
-    <aside className="tf-inspector" aria-label="节点检查器" style={{ '--tf-inspector-accent': category.accent } as CSSProperties}>
+    <aside
+      ref={panel.panelRef}
+      id="tf-studio-inspector"
+      className="tf-inspector"
+      aria-label="节点检查器"
+      style={{ '--tf-inspector-accent': category.accent, ...panel.style } as CSSProperties}
+    >
+      <PanelResizeHandle edge="left" panel={panel} />
       <header className="tf-inspector__head tf-inspector__head--node">
         <span className="tf-inspector__node-icon">
           <StudioIcon name={type.icon} size={17} />
@@ -346,16 +382,56 @@ export function StudioInspector(props: StudioInspectorProps) {
               <span>节点配置</span>
               <span className="tf-inspector__saving">{saving ? '保存中…' : ''}</span>
             </div>
-            {type.fields.map(field => (
-              <NodeField
-                key={field.key}
-                field={field}
-                value={fields[field.key]}
-                onChange={value => onUpdateNode({ fields: { ...fields, [field.key]: value } })}
+            {type.id === 'agent.task' && modelCatalog !== undefined && modelCatalog.providers.length > 0 && (
+              <AgentModelPicker
+                catalog={modelCatalog}
+                fields={fields}
+                onChange={next => onUpdateNode({ fields: next })}
               />
-            ))}
+            )}
+            {type.fields.map(field => {
+              if (type.id === 'agent.task'
+                && modelCatalog !== undefined
+                && modelCatalog.providers.length > 0
+                && AGENT_MODEL_KEYS.has(field.key)
+                && (field.key !== 'agentPreset' || modelCatalog.presets.items.length > 0)) return null
+              if (type.id === 'agent.task'
+                && field.key === 'outputFields'
+                && fields.outputFormat !== 'json') return null
+              return field.key === 'workflowId' ? (
+                <WorkflowPicker
+                  key={field.key}
+                  field={field}
+                  value={fields[field.key]}
+                  workflows={workflows}
+                  currentWorkflowId={workflow.id}
+                  onChange={value => onUpdateNode({ fields: { ...fields, [field.key]: value } })}
+                />
+              ) : (
+                <NodeField
+                  key={field.key}
+                  field={field}
+                  value={fields[field.key]}
+                  onChange={value => onUpdateNode({ fields: { ...fields, [field.key]: value } })}
+                />
+              )
+            })}
           </section>
         )}
+
+        {(() => {
+          const data = readAgentOutput(run?.nodes[node.id]?.output)
+          if (data === undefined) return null
+          return (
+            <section className="tf-inspector__section tf-inspector__section--agent-output">
+              <div className="tf-inspector__section-head">
+                <span>执行结果</span>
+                <span className="tf-num">{data.toolCalls.length} 次工具调用</span>
+              </div>
+              <AgentOutput data={data} title={node.title} compact />
+            </section>
+          )
+        })()}
 
         <section className="tf-inspector__section">
           <div className="tf-inspector__section-head"><span>连接</span></div>
@@ -451,6 +527,207 @@ function ConfigEditor({
         </button>
       </div>
     </section>
+  )
+}
+
+function WorkflowPicker({
+  field,
+  value,
+  workflows,
+  currentWorkflowId,
+  onChange,
+}: {
+  field: FieldDefinition
+  value: unknown
+  workflows: readonly StudioWorkflow[]
+  currentWorkflowId: string
+  onChange: (value: unknown) => void
+}) {
+  const current = typeof value === 'string' ? value : ''
+  const options = workflows.filter(workflow =>
+    workflow.status === 'published' && workflow.id !== currentWorkflowId)
+  const selectedKnown = options.some(workflow => workflow.id === current)
+  return (
+    <label className="tf-field">
+      <span className="tf-field__label">{field.label}</span>
+      <select
+        className="tf-select"
+        value={current}
+        onChange={event => onChange(event.target.value)}
+      >
+        <option value="">选择已发布流程</option>
+        {current !== '' && !selectedKnown && (
+          <option value={current}>{current}（当前不可用）</option>
+        )}
+        {options.map(workflow => (
+          <option key={workflow.id} value={workflow.id}>
+            {workflow.name} · v{workflow.publishedVersion ?? workflow.version}
+          </option>
+        ))}
+      </select>
+      <span className="tf-field__help">
+        {options.length === 0
+          ? '当前账户还没有可调用的已发布流程；先发布一个流程再回来选择。'
+          : field.help ?? '子流程使用发布快照运行。'}
+      </span>
+    </label>
+  )
+}
+
+function encodeModelValue(provider: string, model: string): string {
+  return `${encodeURIComponent(provider)}::${encodeURIComponent(model)}`
+}
+
+function decodeModelValue(value: string): { provider: string; model: string } | undefined {
+  const index = value.indexOf('::')
+  if (index <= 0) return undefined
+  try {
+    const provider = decodeURIComponent(value.slice(0, index))
+    const model = decodeURIComponent(value.slice(index + 2))
+    return provider === '' || model === '' ? undefined : { provider, model }
+  } catch {
+    return undefined
+  }
+}
+
+function findCatalogModel(
+  catalog: StudioModelCatalog,
+  provider: string,
+  model: string,
+): StudioModelChoice | undefined {
+  return catalog.providers
+    .find(entry => entry.id === provider)
+    ?.models.find(entry => entry.id === model)
+}
+
+function AgentModelPicker({
+  catalog,
+  fields,
+  onChange,
+}: {
+  catalog: StudioModelCatalog
+  fields: Record<string, unknown>
+  onChange: (fields: Record<string, unknown>) => void
+}) {
+  const provider = typeof fields.provider === 'string' ? fields.provider.trim() : ''
+  const model = typeof fields.model === 'string' ? fields.model.trim() : ''
+  const effort = typeof fields.reasoningEffort === 'string' ? fields.reasoningEffort.trim() : ''
+  const explicit = provider !== '' && model !== ''
+  const effectiveProvider = explicit ? provider : catalog.default.provider
+  const effectiveModel = explicit ? model : catalog.default.model
+  const selectedModel = findCatalogModel(catalog, effectiveProvider, effectiveModel)
+  const modelValue = explicit ? encodeModelValue(provider, model) : ''
+  const selectedKnown = explicit
+    ? catalog.providers.some(entry => entry.id === provider && entry.models.some(item => item.id === model))
+    : true
+  const efforts = selectedModel?.reasoning?.efforts ?? []
+  const effortKnown = effort === '' || efforts.some(item => item.id === effort)
+  const defaultLabel = catalog.default.provider === '' || catalog.default.model === ''
+    ? 'DSH 默认模型'
+    : `DSH 默认 · ${catalog.default.provider}/${catalog.default.model}`
+
+  const preset = typeof fields.agentPreset === 'string' ? fields.agentPreset.trim() : ''
+  const presetKnown = preset === '' || catalog.presets.items.some(item => item.id === preset)
+  const presetDefault = catalog.presets.default
+
+  return (
+    <>
+      {catalog.presets.items.length > 0 && (
+        <label className="tf-field">
+          <span className="tf-field__label">工作模式</span>
+          <select
+            className="tf-select"
+            value={preset}
+            onChange={event => onChange({ ...fields, agentPreset: event.target.value })}
+          >
+            <option value="">
+              {presetDefault === undefined ? 'DSH 默认模式' : `DSH 默认 · ${presetDefault}`}
+            </option>
+            {catalog.presets.items.map(item => (
+              <option key={item.id} value={item.id} disabled={item.broken !== undefined}>
+                {item.name ?? item.id}{item.broken === undefined ? '' : '（不可用）'}
+              </option>
+            ))}
+            {!presetKnown && <option value={preset}>{preset}（当前不可用）</option>}
+          </select>
+          <span className="tf-field__help">
+            {catalog.presets.items.find(item => item.id === preset)?.description
+              ?? '决定 Agent 可用的工具；standard 通常包含工作区读写。'}
+          </span>
+        </label>
+      )}
+
+      <label className="tf-field">
+        <span className="tf-field__label">模型</span>
+        <select
+          className="tf-select"
+          value={modelValue}
+          onChange={event => {
+            const nextRoute = decodeModelValue(event.target.value)
+            if (nextRoute === undefined) {
+              onChange({ ...fields, provider: '', model: '', reasoningEffort: '' })
+              return
+            }
+            const nextModel = findCatalogModel(catalog, nextRoute.provider, nextRoute.model)
+            const nextEfforts = nextModel?.reasoning?.efforts ?? []
+            const keepEffort = nextEfforts.some(item => item.id === effort)
+            onChange({
+              ...fields,
+              provider: nextRoute.provider,
+              model: nextRoute.model,
+              reasoningEffort: keepEffort ? effort : '',
+            })
+          }}
+        >
+          <option value="">{defaultLabel}</option>
+          {explicit && !selectedKnown && (
+            <option value={modelValue}>{provider}/{model}（不在当前目录）</option>
+          )}
+          {catalog.providers.map(entry => (
+            <optgroup key={entry.id} label={entry.name}>
+              {entry.models.map(item => (
+                <option key={`${entry.id}/${item.id}`} value={encodeModelValue(entry.id, item.id)}>
+                  {item.name}{item.name === item.id ? '' : ` · ${item.id}`} · {entry.name}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        <span className="tf-field__help">
+          {selectedModel?.description
+            ?? (explicit ? '运行时会使用这个模型路由。' : '留空跟随 DSH 当前默认模型。')}
+        </span>
+      </label>
+
+      <label className="tf-field">
+        <span className="tf-field__label">推理强度</span>
+        <select
+          className="tf-select"
+          value={effort}
+          disabled={efforts.length === 0}
+          onChange={event => onChange({ ...fields, reasoningEffort: event.target.value })}
+        >
+          <option value="">模型默认{selectedModel?.reasoning?.defaultEffort === undefined
+            ? ''
+            : `（${selectedModel.reasoning.defaultEffort}）`}</option>
+          {efforts.map(item => (
+            <option key={item.id} value={item.id}>{item.name}</option>
+          ))}
+          {!effortKnown && <option value={effort}>{effort}（当前不可用）</option>}
+        </select>
+        <span className="tf-field__help">
+          {efforts.length === 0
+            ? '该模型没有提供可选的推理强度。'
+            : '由模型提供方定义；留空使用模型默认强度。'}
+        </span>
+      </label>
+
+      {catalog.failures.length > 0 && (
+        <p className="tf-inspector__note">
+          部分模型目录读取失败：{catalog.failures.map(entry => entry.provider || '未知提供方').join('、')}
+        </p>
+      )}
+    </>
   )
 }
 

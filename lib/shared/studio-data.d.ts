@@ -6,6 +6,7 @@ export interface DatasetColumn {
 }
 export interface DatasetMeta {
     readonly id: string;
+    readonly accountId?: string;
     readonly name: string;
     readonly format: 'csv' | 'json';
     readonly columns: readonly DatasetColumn[];
@@ -18,6 +19,7 @@ export interface DatasetMeta {
 }
 export interface FileMeta {
     readonly id: string;
+    readonly accountId?: string;
     readonly name: string;
     readonly size: number;
     readonly mime: string;

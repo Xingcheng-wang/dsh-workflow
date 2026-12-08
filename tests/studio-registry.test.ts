@@ -3,6 +3,7 @@ import {
   CATEGORY_ORDER,
   NODE_TYPES,
   createDemoWorkflowInput,
+  createTutorialWorkflowInput,
   layoutNodesCompact,
   nodeTypesForCategory,
 } from '../src/shared/studio-registry.js'
@@ -21,7 +22,10 @@ describe('studio registry', () => {
       expect(nodeTypesForCategory(category).length).toBeGreaterThan(0)
     }
     expect(NODE_TYPES.some(type => type.trade === true)).toBe(true)
-    expect(NODE_TYPES.some(type => type.available === false)).toBe(true)
+    expect(NODE_TYPES.some(type => type.available === false)).toBe(false)
+    for (const id of ['source.sample', 'action.optimize', 'action.recheck']) {
+      expect(NODE_TYPES.find(type => type.id === id)?.trade).toBe(true)
+    }
   })
 
   it('lays out by structure: branches stack, sequential ranks never wrap', () => {
@@ -49,6 +53,23 @@ describe('studio registry', () => {
     const validation = validateRunnableGraph(demo.nodes, demo.edges)
     expect(validation.ok).toBe(true)
     expect(validation.triggerNodeId).toBe('n-trigger')
+  })
+
+  it('produces a generic account-aware guest tutorial without trade nodes', () => {
+    const tutorial = createTutorialWorkflowInput()
+    const validation = validateRunnableGraph(tutorial.nodes, tutorial.edges)
+    expect(validation.ok).toBe(true)
+    expect(validation.triggerNodeId).toBe('tutorial-start')
+    expect(tutorial.nodes.some(node => node.typeId.startsWith('trade.'))).toBe(false)
+    expect(tutorial.nodes.some(node => node.typeId === 'human.input')).toBe(true)
+    expect(tutorial.description).toContain('账户')
+    const task = tutorial.nodes.find(node => node.id === 'tutorial-intake')
+    expect(JSON.stringify(task?.fields)).toContain('当前账户')
+    expect(tutorial.nodes.some(node => node.typeId === 'control.exclusive')).toBe(true)
+    expect(tutorial.nodes.some(node => node.typeId === 'control.parallel')).toBe(true)
+    expect(tutorial.nodes.some(node => node.typeId === 'human.approval')).toBe(true)
+    expect(tutorial.nodes.some(node => node.typeId === 'agent.task')).toBe(true)
+    expect(tutorial.nodes.some(node => node.typeId === 'action.set')).toBe(true)
   })
 
   it('keeps unstable layout input stable and deterministic', () => {

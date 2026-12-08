@@ -71,4 +71,27 @@ describe('studio data', () => {
     expect(stored?.meta.name).toBe('quote.csv')
     expect(stored?.content.toString('utf8')).toContain('1,2')
   })
+
+  it('scopes datasets and uploaded files by account', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'studio-scoped-data-'))
+    dirs.push(dir)
+    const store = new StudioDataStore({ dir })
+    const datasetInput = {
+      name: 'quotes',
+      format: 'json' as const,
+      source: 'test',
+      truncated: false,
+      rows: [{ forwarder: 'HANJIN', freight: 100 }],
+    }
+    const kData = await store.createDataset(datasetInput, 'k')
+    const guestData = await store.createDataset(datasetInput, 'guest')
+    expect((await store.listDatasets('k')).map(entry => entry.id)).toEqual([kData.id])
+    expect((await store.listDatasets('guest')).map(entry => entry.id)).toEqual([guestData.id])
+    expect(await store.getDataset(kData.id, 'guest')).toBeUndefined()
+    await expect(store.readDatasetRows(kData.id, 'guest')).rejects.toThrow('dataset not found')
+
+    const guestFile = await store.saveFile('guest.csv', Buffer.from('a\n1\n'), 'text/csv', 'guest')
+    expect(await store.getFile(guestFile.id, 'k')).toBeUndefined()
+    expect((await store.getFile(guestFile.id, 'guest'))?.meta.accountId).toBe('guest')
+  })
 })

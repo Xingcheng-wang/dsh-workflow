@@ -2,6 +2,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { STUDIO_API_PREFIX } from '../../shared/routes.js'
 import { isRecord, type StudioTaskDecision } from '../../shared/studio.js'
 import {
+  StudioAccountError,
+  STUDIO_ACCOUNT_COOKIE,
+  STUDIO_ACCOUNT_SESSION_TTL_MS,
+  type StudioAccountStore,
+} from './accounts.js'
+import {
   StudioEngineError,
   type StudioEngine,
 } from './engine.js'
@@ -18,12 +24,20 @@ import {
   sendJson,
   type WebPeer,
 } from '../http.js'
+import { STUDIO_ACCOUNT_GUEST_ID } from '../../shared/studio-account.js'
+import type { StudioModelCatalog } from '../../shared/studio-agent.js'
+
+const ACCOUNT_CREDENTIAL_BODY_LIMIT = 16 * 1024
+const ACCOUNT_TOOL_BODY_LIMIT = 128 * 1024
+const ACCOUNT_COOKIE_PATH = '/trade-flow-studio/api'
 
 interface StudioApiOptions {
   store: StudioStore
   engine: StudioEngine
   data: StudioDataStore
+  accounts: StudioAccountStore
   maxBodyBytes: number
+  models?: () => Promise<StudioModelCatalog>
   log?: (error: unknown) => void
 }
 
@@ -114,9 +128,117 @@ async function readRawBody(
   return Buffer.concat(chunks, size)
 }
 
+function readCookie(req: IncomingMessage, name: string): string | undefined {
+  const header = req.headers.cookie
+  if (header === undefined) return undefined
+  for (const part of header.split(';')) {
+    const separator = part.indexOf('=')
+    if (separator < 0) continue
+    if (part.slice(0, separator).trim() !== name) continue
+    try {
+      return decodeURIComponent(part.slice(separator + 1).trim())
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+function isSecureRequest(req: IncomingMessage): boolean {
+  return (req.socket as { encrypted?: boolean }).encrypted === true
+}
+
+function sessionCookie(req: IncomingMessage, token: string): string {
+  const parts = [
+    `${STUDIO_ACCOUNT_COOKIE}=${encodeURIComponent(token)}`,
+    `Path=${ACCOUNT_COOKIE_PATH}`,
+    'HttpOnly',
+    'SameSite=Strict',
+    `Max-Age=${Math.floor(STUDIO_ACCOUNT_SESSION_TTL_MS / 1_000)}`,
+  ]
+  if (isSecureRequest(req)) parts.push('Secure')
+  return parts.join('; ')
+}
+
+function clearedSessionCookie(req: IncomingMessage): string {
+  const parts = [
+    `${STUDIO_ACCOUNT_COOKIE}=`,
+    `Path=${ACCOUNT_COOKIE_PATH}`,
+    'HttpOnly',
+    'SameSite=Strict',
+    'Max-Age=0',
+  ]
+  if (isSecureRequest(req)) parts.push('Secure')
+  return parts.join('; ')
+}
+
+function accountErrorResponse(
+  res: ServerResponse,
+  error: StudioAccountError,
+  log?: (error: unknown) => void,
+): void {
+  switch (error.code) {
+    case 'unauthorized':
+      return sendError(res, 401, error.code, { message: error.message })
+    case 'forbidden':
+      return sendError(res, 403, error.code, { message: error.message })
+    case 'conflict':
+      return sendError(res, 409, error.code, { message: error.message })
+    case 'not-found':
+      return sendError(res, 404, error.code, { message: error.message })
+    case 'invalid-input':
+      return sendError(res, 400, error.code, {
+        message: error.message,
+        ...(error.details === undefined ? {} : { details: error.details }),
+      })
+    case 'store-full':
+      return sendError(res, 507, error.code, { message: error.message })
+    case 'invalid-file':
+      log?.(error)
+      return sendError(res, 500, error.code, { message: error.message })
+  }
+}
+
 export function createStudioApi(options: StudioApiOptions): StudioApi {
-  const { store, engine, data, maxBodyBytes, log } = options
+  const { store, engine, data, accounts, maxBodyBytes, log } = options
   let disposed = false
+
+  const currentAccountId = async (req: IncomingMessage): Promise<string> => {
+    const token = readCookie(req, STUDIO_ACCOUNT_COOKIE)
+    return await accounts.accountIdForToken(token) ?? STUDIO_ACCOUNT_GUEST_ID
+  }
+
+  const getRunForAccount = async (
+    runId: string,
+    accountId: string,
+  ): Promise<Awaited<ReturnType<StudioStore['getRun']>> | undefined> => {
+    const run = await store.getRun(runId)
+    return run?.accountId === accountId ? run : undefined
+  }
+
+  const assertAccountMatches = (
+    body: Record<string, unknown>,
+    currentAccountIdValue: string,
+  ): void => {
+    if (body.accountId === undefined) return
+    if (typeof body.accountId !== 'string' || body.accountId !== currentAccountIdValue) {
+      throw new StudioAccountError('unauthorized', '账户会话已失效，请重新登录')
+    }
+  }
+
+  const sendSession = async (
+    res: ServerResponse,
+    req: IncomingMessage,
+    accountId: string,
+    token: string | undefined,
+    status = 200,
+  ): Promise<void> => {
+    const session = await accounts.getSession(accountId)
+    const cookie = token === undefined
+      ? clearedSessionCookie(req)
+      : sessionCookie(req, token)
+    sendJson(res, status, session, { 'set-cookie': cookie })
+  }
 
   const dispatch = async (
     req: IncomingMessage,
@@ -137,17 +259,188 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
       if (method !== 'GET') return methodNotAllowed(res, 'GET')
       try {
         await store.ready()
-        return sendJson(res, 200, { ok: true, workflows: store.listWorkflows().length })
+        const accountId = await currentAccountId(req)
+        return sendJson(res, 200, { ok: true, workflows: store.listWorkflows(accountId).length })
       } catch (error) {
         log?.(error)
         return sendJson(res, 503, { ok: false })
       }
     }
 
+    if (segments.length === 1 && segments[0] === 'account') {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET')
+      try {
+        const token = readCookie(req, STUDIO_ACCOUNT_COOKIE)
+        const accountId = token === undefined || token === ''
+          ? STUDIO_ACCOUNT_GUEST_ID
+          : await accounts.accountIdForToken(token)
+        if (accountId === undefined) {
+          return sendJson(
+            res,
+            200,
+            await accounts.getSession(STUDIO_ACCOUNT_GUEST_ID),
+            { 'set-cookie': clearedSessionCookie(req) },
+          )
+        }
+        return sendJson(res, 200, await accounts.getSession(accountId))
+      } catch (error) {
+        if (error instanceof StudioAccountError) return accountErrorResponse(res, error, log)
+        log?.(error)
+        return sendError(res, 500, 'internal-error')
+      }
+    }
+
+    if (segments.length === 2 && segments[0] === 'account' && segments[1] === 'login') {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST')
+      const body = await readBody(req, res, Math.min(maxBodyBytes, ACCOUNT_CREDENTIAL_BODY_LIMIT))
+      if (body === undefined) return
+      if (!isRecord(body) || typeof body.name !== 'string' || typeof body.password !== 'string') {
+        return sendError(res, 400, 'invalid-input', { message: 'name and password are required' })
+      }
+      try {
+        const result = await accounts.login(body.name, body.password)
+        return await sendSession(res, req, result.accountId, result.token)
+      } catch (error) {
+        if (error instanceof StudioAccountError) return accountErrorResponse(res, error, log)
+        log?.(error)
+        return sendError(res, 500, 'internal-error')
+      }
+    }
+
+    if (segments.length === 2 && segments[0] === 'account' && segments[1] === 'register') {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST')
+      const body = await readBody(req, res, Math.min(maxBodyBytes, ACCOUNT_CREDENTIAL_BODY_LIMIT))
+      if (body === undefined) return
+      if (!isRecord(body) || typeof body.name !== 'string' || typeof body.password !== 'string') {
+        return sendError(res, 400, 'invalid-input', { message: 'name and password are required' })
+      }
+      try {
+        const result = await accounts.register(body.name, body.password)
+        return await sendSession(res, req, result.accountId, result.token, 201)
+      } catch (error) {
+        if (error instanceof StudioAccountError) return accountErrorResponse(res, error, log)
+        log?.(error)
+        return sendError(res, 500, 'internal-error')
+      }
+    }
+
+    if (segments.length === 2 && segments[0] === 'account' && segments[1] === 'logout') {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST')
+      try {
+        return await sendSession(res, req, STUDIO_ACCOUNT_GUEST_ID, undefined)
+      } catch (error) {
+        if (error instanceof StudioAccountError) return accountErrorResponse(res, error, log)
+        log?.(error)
+        return sendError(res, 500, 'internal-error')
+      }
+    }
+
+    if (segments.length === 2 && segments[0] === 'account' && segments[1] === 'password') {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST')
+      const body = await readBody(req, res, Math.min(maxBodyBytes, ACCOUNT_CREDENTIAL_BODY_LIMIT))
+      if (body === undefined) return
+      if (!isRecord(body)
+        || typeof body.currentPassword !== 'string'
+        || typeof body.newPassword !== 'string') {
+        return sendError(res, 400, 'invalid-input', {
+          message: 'currentPassword and newPassword are required',
+        })
+      }
+      try {
+        const accountId = await currentAccountId(req)
+        assertAccountMatches(body, accountId)
+        const token = await accounts.changePassword(
+          accountId,
+          body.currentPassword,
+          body.newPassword,
+        )
+        return await sendSession(res, req, accountId, token)
+      } catch (error) {
+        if (error instanceof StudioAccountError) return accountErrorResponse(res, error, log)
+        log?.(error)
+        return sendError(res, 500, 'internal-error')
+      }
+    }
+
+    if (segments.length === 2 && segments[0] === 'account' && segments[1] === 'delete') {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST')
+      const body = await readBody(req, res, Math.min(maxBodyBytes, ACCOUNT_CREDENTIAL_BODY_LIMIT))
+      if (body === undefined) return
+      if (!isRecord(body) || typeof body.password !== 'string') {
+        return sendError(res, 400, 'invalid-input', { message: 'password is required' })
+      }
+      try {
+        const accountId = await currentAccountId(req)
+        assertAccountMatches(body, accountId)
+        await accounts.verifyPassword(accountId, body.password)
+        await store.purgeAccount(accountId)
+        await accounts.deleteAccount(accountId, body.password)
+        return await sendSession(res, req, STUDIO_ACCOUNT_GUEST_ID, undefined)
+      } catch (error) {
+        if (error instanceof StudioAccountError) return accountErrorResponse(res, error, log)
+        log?.(error)
+        return sendError(res, 500, 'internal-error')
+      }
+    }
+
+    if (segments.length === 2 && segments[0] === 'account' && segments[1] === 'tools') {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST')
+      const body = await readBody(req, res, Math.min(maxBodyBytes, ACCOUNT_TOOL_BODY_LIMIT))
+      if (body === undefined) return
+      if (!isRecord(body) || !isRecord(body.tool)) {
+        return sendError(res, 400, 'invalid-input', { message: 'tool is required' })
+      }
+      try {
+        const accountId = await currentAccountId(req)
+        assertAccountMatches(body, accountId)
+        const tool = await accounts.saveTool(accountId, body.tool)
+        return sendJson(res, 201, { tool })
+      } catch (error) {
+        if (error instanceof StudioAccountError) return accountErrorResponse(res, error, log)
+        log?.(error)
+        return sendError(res, 500, 'internal-error')
+      }
+    }
+
+    if (segments.length === 3 && segments[0] === 'account' && segments[1] === 'tools') {
+      if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE')
+      const toolId = decodeId(segments[2] as string)
+      if (toolId === null) return sendError(res, 400, 'invalid-id')
+      try {
+        const accountId = await currentAccountId(req)
+        const expectedAccount = url.searchParams.get('accountId')
+        if (expectedAccount !== null && expectedAccount !== accountId) {
+          throw new StudioAccountError('unauthorized', '账户会话已失效，请重新登录')
+        }
+        const deleted = await accounts.deleteTool(accountId, toolId)
+        if (!deleted) return sendError(res, 404, 'not-found')
+        res.writeHead(204)
+        res.end()
+        return
+      } catch (error) {
+        if (error instanceof StudioAccountError) return accountErrorResponse(res, error, log)
+        log?.(error)
+        return sendError(res, 500, 'internal-error')
+      }
+    }
+
+    if (segments.length === 1 && segments[0] === 'models') {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET')
+      try {
+        if (options.models === undefined) return sendError(res, 404, 'not-found')
+        return sendJson(res, 200, { catalog: await options.models() })
+      } catch (error) {
+        log?.(error)
+        return sendError(res, 500, 'models-unavailable', {
+          message: '无法读取模型目录，请检查 DSH 模型配置。',
+        })
+      }
+    }
+
     if (segments.length === 1 && segments[0] === 'bootstrap') {
       if (method !== 'GET') return methodNotAllowed(res, 'GET')
       try {
-        return sendJson(res, 200, await store.bootstrap())
+        return sendJson(res, 200, await store.bootstrap(await currentAccountId(req)))
       } catch (error) {
         if (error instanceof StudioStoreError) return errorResponse(res, error, log)
         log?.(error)
@@ -158,7 +451,7 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
     if (segments.length === 1 && segments[0] === 'tasks') {
       if (method !== 'GET') return methodNotAllowed(res, 'GET')
       try {
-        return sendJson(res, 200, { tasks: await store.listTasks() })
+        return sendJson(res, 200, { tasks: await store.listTasks(await currentAccountId(req)) })
       } catch (error) {
         log?.(error)
         return sendError(res, 500, 'internal-error')
@@ -179,7 +472,8 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
         return sendError(res, 400, 'invalid-input', { message: '文件为空' })
       }
       try {
-        return sendJson(res, 201, { file: await data.saveFile(name, content, mime) })
+        const accountId = await currentAccountId(req)
+        return sendJson(res, 201, { file: await data.saveFile(name, content, mime, accountId) })
       } catch (error) {
         log?.(error)
         return sendError(res, 500, 'internal-error')
@@ -189,7 +483,9 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
     if (segments.length === 1 && segments[0] === 'datasets') {
       if (method !== 'GET') return methodNotAllowed(res, 'GET')
       try {
-        return sendJson(res, 200, { datasets: await data.listDatasets() })
+        return sendJson(res, 200, {
+          datasets: await data.listDatasets(await currentAccountId(req)),
+        })
       } catch (error) {
         log?.(error)
         return sendError(res, 500, 'internal-error')
@@ -201,7 +497,7 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
       const id = decodeId(segments[1] as string)
       if (id === null) return sendError(res, 400, 'invalid-id')
       try {
-        const dataset = await data.getDataset(id)
+        const dataset = await data.getDataset(id, await currentAccountId(req))
         if (dataset === undefined) return sendError(res, 404, 'not-found')
         return sendJson(res, 200, { dataset })
       } catch (error) {
@@ -215,9 +511,10 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
       const id = decodeId(segments[1] as string)
       if (id === null) return sendError(res, 400, 'invalid-id')
       try {
-        const dataset = await data.getDataset(id)
+        const accountId = await currentAccountId(req)
+        const dataset = await data.getDataset(id, accountId)
         if (dataset === undefined) return sendError(res, 404, 'not-found')
-        const rows = await data.readDatasetRows(id)
+        const rows = await data.readDatasetRows(id, accountId)
         const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 200, 2000))
         return sendJson(res, 200, { dataset, rows: rows.slice(0, limit) })
       } catch (error) {
@@ -237,6 +534,8 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
         return sendError(res, 400, 'invalid-id')
       }
       try {
+        const run = await getRunForAccount(runId, await currentAccountId(req))
+        if (run === undefined) return sendError(res, 404, 'not-found')
         const artifact = await data.readArtifact(runId, name)
         if (artifact === undefined) return sendError(res, 404, 'not-found')
         res.writeHead(200, {
@@ -261,7 +560,8 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
         return sendError(res, 400, 'invalid-input', { message: 'eventKey is required' })
       }
       try {
-        const runs = await engine.startByEvent(body.eventKey.trim(), body.payload)
+        const accountId = await currentAccountId(req)
+        const runs = await engine.startByEvent(body.eventKey.trim(), body.payload, accountId)
         return sendJson(res, 202, { runs })
       } catch (error) {
         if (error instanceof StudioEngineError) return errorResponse(res, error, log)
@@ -274,7 +574,9 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
       if (method === 'GET') {
         try {
           await store.ready()
-          return sendJson(res, 200, { workflows: store.listWorkflows() })
+          return sendJson(res, 200, {
+            workflows: store.listWorkflows(await currentAccountId(req)),
+          })
         } catch (error) {
           log?.(error)
           return sendError(res, 500, 'internal-error')
@@ -292,6 +594,7 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
           const workflow = await store.createWorkflow({
             name: body.name,
             ...(body.description === undefined ? {} : { description: body.description }),
+            accountId: await currentAccountId(req),
           })
           return sendJson(res, 201, { workflow })
         } catch (error) {
@@ -309,7 +612,7 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
       if (method === 'GET') {
         try {
           await store.ready()
-          const workflow = store.getWorkflow(id)
+          const workflow = store.getWorkflow(id, await currentAccountId(req))
           if (workflow === undefined) return sendError(res, 404, 'not-found')
           return sendJson(res, 200, { workflow })
         } catch (error) {
@@ -330,7 +633,7 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
             ...(body.edges === undefined ? {} : { edges: body.edges as never }),
             ...(body.tools === undefined ? {} : { tools: body.tools as never }),
             ...(body.config === undefined ? {} : { config: body.config as never }),
-          })
+          }, await currentAccountId(req))
           return sendJson(res, 200, { workflow })
         } catch (error) {
           if (error instanceof StudioStoreError) return errorResponse(res, error, log)
@@ -340,7 +643,7 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
       }
       if (method === 'DELETE') {
         try {
-          await store.deleteWorkflow(id)
+          await store.deleteWorkflow(id, await currentAccountId(req))
           res.writeHead(204)
           res.end()
           return
@@ -361,7 +664,11 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
       if (body === undefined) return
       if (!isRecord(body)) return sendError(res, 400, 'invalid-input')
       try {
-        const workflow = await store.publishWorkflow(id, body.revision)
+        const workflow = await store.publishWorkflow(
+          id,
+          body.revision,
+          await currentAccountId(req),
+        )
         return sendJson(res, 200, { workflow })
       } catch (error) {
         if (error instanceof StudioStoreError) return errorResponse(res, error, log)
@@ -379,9 +686,13 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
       if (!isRecord(body)) return sendError(res, 400, 'invalid-input')
       const triggerNodeId = typeof body.triggerNodeId === 'string' ? body.triggerNodeId : undefined
       try {
+        const accountId = await currentAccountId(req)
+        const workflow = store.getWorkflow(id, accountId)
+        if (workflow === undefined) return sendError(res, 404, 'not-found')
         const run = await engine.startRun(id, {
           ...(triggerNodeId === undefined ? {} : { triggerNodeId }),
           ...(isRecord(body.payload) ? { startPayload: body.payload } : {}),
+          accountId,
         })
         return sendJson(res, 202, { run })
       } catch (error) {
@@ -395,7 +706,9 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
     if (segments.length === 1 && segments[0] === 'runs') {
       if (method !== 'GET') return methodNotAllowed(res, 'GET')
       try {
-        return sendJson(res, 200, { runs: await store.listRuns(100) })
+        return sendJson(res, 200, {
+          runs: await store.listRuns(await currentAccountId(req), 100),
+        })
       } catch (error) {
         log?.(error)
         return sendError(res, 500, 'internal-error')
@@ -407,7 +720,7 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
       const id = decodeId(segments[1] as string)
       if (id === null) return sendError(res, 400, 'invalid-id')
       try {
-        const run = await store.getRun(id)
+        const run = await getRunForAccount(id, await currentAccountId(req))
         if (run === undefined) return sendError(res, 404, 'not-found')
         return sendJson(res, 200, { run })
       } catch (error) {
@@ -421,6 +734,8 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
       const id = decodeId(segments[1] as string)
       if (id === null) return sendError(res, 400, 'invalid-id')
       try {
+        const run = await getRunForAccount(id, await currentAccountId(req))
+        if (run === undefined) return sendError(res, 404, 'not-found')
         return sendJson(res, 200, { run: await engine.cancelRun(id) })
       } catch (error) {
         if (error instanceof StudioEngineError) return errorResponse(res, error, log)
@@ -444,6 +759,8 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
         return sendError(res, 400, 'invalid-input', { message: 'invalid decision' })
       }
       try {
+        const run = await getRunForAccount(runId, await currentAccountId(req))
+        if (run === undefined) return sendError(res, 404, 'not-found')
         const task = await engine.decideTask(
           runId,
           taskId,
@@ -471,7 +788,9 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
       if (body === undefined) return
       if (!isRecord(body)) return sendError(res, 400, 'invalid-input')
       try {
-        const wait = await engine.receiveWait(runId, nodeId, body.payload)
+        const run = await getRunForAccount(runId, await currentAccountId(req))
+        if (run === undefined) return sendError(res, 404, 'not-found')
+        const wait = await engine.receiveWait(runId, nodeId, body.payload, body.simulated === true)
         return sendJson(res, 200, { wait })
       } catch (error) {
         if (error instanceof StudioEngineError) return errorResponse(res, error, log)

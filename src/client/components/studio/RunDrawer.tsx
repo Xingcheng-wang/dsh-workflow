@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
-import { isRecord, type StudioRun } from '../../../shared/studio'
+import { isRecord, isTerminalRun, type StudioRun } from '../../../shared/studio'
 import { isDatasetMeta, type ArtifactMeta, type DatasetMeta } from '../../../shared/studio-data'
 import { studioArtifactRoute } from '../../../shared/routes'
 import { nodeTypeOf } from '../../../shared/studio-registry'
+import { fetchStudioRun, receiveStudioWait } from '../../data/studio-api'
+import { AgentOutput, readAgentOutput } from './AgentOutput'
+import { PanelResizeHandle, usePanelSize } from './PanelResizeHandle'
 import { StudioIcon } from './StudioIcon'
 
 interface RunDrawerProps {
@@ -82,6 +85,20 @@ export function RunDrawer({
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose, open])
 
+  const panel = usePanelSize({
+    axis: 'y',
+    storageKey: 'run-panel-height',
+    defaultSize: 282,
+    min: 160,
+    label: '调节运行面板高度',
+    controls: 'tf-run-drawer',
+    active: open,
+    max: element => {
+      const stageHeight = element.parentElement?.clientHeight ?? 700
+      return Math.max(160, Math.min(stageHeight * 0.7, stageHeight - 180))
+    },
+  })
+
   if (!open) return null
 
   const receive = async (nodeId: string, eventKey: string) => {
@@ -116,7 +133,14 @@ export function RunDrawer({
   }
 
   return (
-    <section className="tf-rundrawer" aria-label="运行面板">
+    <section
+      ref={panel.panelRef}
+      id="tf-run-drawer"
+      className="tf-rundrawer"
+      aria-label="运行面板"
+      style={panel.style}
+    >
+      <PanelResizeHandle edge="top" panel={panel} />
       <header className="tf-rundrawer__head">
         <div className="tf-rundrawer__title">
           <span className={`tf-run-dot tf-run-dot--${run?.status ?? 'idle'}${run?.status === 'running' ? ' is-pulse' : ''}`} />
@@ -179,6 +203,8 @@ export function RunDrawer({
           </section>
 
           <section className="tf-rundrawer__events">
+            <AgentResults run={run} />
+            <NonRealResults run={run} />
             <div className="tf-rundrawer__section-label">
               事件与任务
               {pendingWaits.length > 0 && <span>{pendingWaits.length} 个等待</span>}
@@ -226,6 +252,7 @@ export function RunDrawer({
                 <StudioIcon name="chevron" size={13} />
               </button>
             ))}
+            <ChildRuns parent={run} open={open} onOpenInbox={onOpenInbox} />
             <div className="tf-rundrawer__section-label tf-rundrawer__section-label--spaced">数据与产物</div>
             <RunData run={run} />
           </section>
@@ -247,6 +274,237 @@ export function RunDrawer({
   )
 }
 
+
+function NonRealResults({ run }: { run: StudioRun }) {
+  const results = run.graph.nodes.flatMap(node => {
+    const output = run.nodes[node.id]?.output
+    if (!isRecord(output)) return []
+    if (output.simulated !== true && output.dryRun !== true) return []
+    const text = typeof output.summary === 'string'
+      ? output.summary
+      : typeof output.text === 'string' ? output.text
+        : typeof output.note === 'string' ? output.note
+          : typeof output.datasetName === 'string' ? `演示数据集：${output.datasetName}` : ''
+    return [{ node, simulated: output.simulated === true, text }]
+  })
+  if (results.length === 0) return null
+  return (
+    <>
+      <div className="tf-rundrawer__section-label">模拟 / 试运行</div>
+      {results.map(entry => (
+        <div className="tf-nonreal-result" key={entry.node.id}>
+          <div className="tf-nonreal-result__head">
+            <StudioIcon name="alert" size={13} />
+            <strong>{entry.node.title}</strong>
+            <span>{entry.simulated ? '模拟结果，不是真实执行' : '试运行，没有发送真实请求'}</span>
+          </div>
+          {entry.text !== '' && <p>{entry.text}</p>}
+        </div>
+      ))}
+    </>
+  )
+}
+
+function AgentResults({ run }: { run: StudioRun }) {
+  const results = run.graph.nodes.flatMap(node => {
+    const data = readAgentOutput(run.nodes[node.id]?.output)
+    return data === undefined ? [] : [{ node, data }]
+  })
+  if (results.length === 0) return null
+  return (
+    <>
+      <div className="tf-rundrawer__section-label">Agent 执行</div>
+      {results.map(entry => (
+        <AgentOutput
+          key={entry.node.id}
+          data={entry.data}
+          title={entry.node.title}
+          compact
+        />
+      ))}
+    </>
+  )
+}
+
+function childRunIds(run: StudioRun): string[] {
+  const ids: string[] = []
+  const push = (value: unknown): void => {
+    if (typeof value === 'string' && value !== '') ids.push(value)
+  }
+  const collectResults = (value: unknown): void => {
+    if (!Array.isArray(value)) return
+    for (const entry of value) {
+      if (!isRecord(entry) || !isRecord(entry.result)) continue
+      push(entry.result.childRunId)
+    }
+  }
+  for (const node of Object.values(run.nodes)) {
+    if (!isRecord(node.output)) continue
+    push(node.output.childRunId)
+    if (isRecord(node.output.loop)) {
+      push(node.output.loop.childRunId)
+      collectResults(node.output.loop.results)
+    }
+    collectResults(node.output.results)
+  }
+  return [...new Set(ids)]
+}
+
+interface ChildRunsProps {
+  parent: StudioRun
+  open: boolean
+  onOpenInbox: () => void
+}
+
+function ChildRuns({ parent, open, onOpenInbox }: ChildRunsProps) {
+  const allIds = useMemo(() => childRunIds(parent), [parent])
+  const key = allIds.slice(-8).join('|')
+  const [children, setChildren] = useState<StudioRun[]>([])
+  const [loading, setLoading] = useState(false)
+  const [payloads, setPayloads] = useState<Record<string, string>>({})
+  const [busy, setBusy] = useState<string>()
+  const [errors, setErrors] = useState<Record<string, string>>({})
+
+  useEffect(() => {
+    if (!open || key === '') {
+      setChildren([])
+      setLoading(false)
+      return
+    }
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const ids = key.split('|')
+    setLoading(true)
+    const load = async () => {
+      const next = (await Promise.all(ids.map(async id => {
+        try {
+          return await fetchStudioRun(id)
+        } catch {
+          return undefined
+        }
+      }))).filter((entry): entry is StudioRun => entry !== undefined)
+      if (cancelled) return
+      setChildren(next)
+      setLoading(false)
+      if (next.some(child => !isTerminalRun(child.status))) {
+        timer = setTimeout(() => void load(), 1_500)
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [key, open])
+
+  if (!open || allIds.length === 0) return null
+
+  const receive = async (child: StudioRun, wait: StudioRun['waits'][number]): Promise<void> => {
+    const stateKey = `${child.id}:${wait.nodeId}`
+    if (busy !== undefined) return
+    const raw = payloads[stateKey] ?? '{}'
+    let payload: Record<string, unknown>
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      payload = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? parsed as Record<string, unknown>
+        : { value: parsed }
+    } catch {
+      setErrors(current => ({ ...current, [stateKey]: '不是有效的 JSON' }))
+      return
+    }
+    setBusy(stateKey)
+    setErrors(current => {
+      const next = { ...current }
+      delete next[stateKey]
+      return next
+    })
+    try {
+      await receiveStudioWait(child.id, wait.nodeId, payload)
+      const next = await fetchStudioRun(child.id)
+      setChildren(current => current.map(entry => entry.id === child.id ? next : entry))
+    } catch (cause) {
+      setErrors(current => ({
+        ...current,
+        [stateKey]: cause instanceof Error ? cause.message : `事件 ${wait.eventKey} 提交失败`,
+      }))
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  return (
+    <>
+      <div className="tf-rundrawer__section-label tf-rundrawer__section-label--spaced">
+        子流程运行
+        {allIds.length > 8 && <span>最近 8 个</span>}
+      </div>
+      {children.length === 0 && (
+        <p className="tf-rundrawer__hint">
+          {loading ? '正在读取子流程…' : '子流程运行快照不可读取。'}
+        </p>
+      )}
+      {children.map(child => {
+        const pendingWaits = child.waits.filter(wait => wait.status === 'pending')
+        const pendingTasks = child.tasks.filter(task => task.status === 'pending')
+        return (
+          <div className="tf-childrun" key={child.id}>
+            <div className="tf-childrun__head">
+              <span className={`tf-run-dot tf-run-dot--${child.status}${child.status === 'running' ? ' is-pulse' : ''}`} />
+              <strong>{child.workflowName}</strong>
+              <span className="tf-childrun__status">{STATUS_LABEL[child.status] ?? child.status}</span>
+              <code>{child.id.slice(0, 8)}</code>
+            </div>
+            {pendingTasks.length > 0 && (
+              <button type="button" className="tf-run-task" onClick={onOpenInbox}>
+                <span className="tf-inbox-item__mode is-human"><StudioIcon name="user" size={13} /></span>
+                <span>
+                  <strong>子流程人工任务</strong>
+                  <em>{pendingTasks.length} 个待处理</em>
+                </span>
+                <StudioIcon name="chevron" size={13} />
+              </button>
+            )}
+            {pendingWaits.map(wait => {
+              const node = child.graph.nodes.find(entry => entry.id === wait.nodeId)
+              const stateKey = `${child.id}:${wait.nodeId}`
+              return (
+                <div key={stateKey} className="tf-wait-card">
+                  <div className="tf-wait-card__head">
+                    <StudioIcon name="pause" size={13} />
+                    <strong>{node?.title ?? wait.nodeId}</strong>
+                    <code>{wait.eventKey}</code>
+                  </div>
+                  <textarea
+                    className="tf-textarea tf-textarea--mono"
+                    rows={2}
+                    value={payloads[stateKey] ?? '{}'}
+                    aria-label={`子流程事件 ${wait.eventKey} 的数据`}
+                    onChange={event => setPayloads(current => ({ ...current, [stateKey]: event.target.value }))}
+                  />
+                  {errors[stateKey] !== undefined && (
+                    <span className="tf-wait-card__error">{errors[stateKey]}</span>
+                  )}
+                  <button
+                    type="button"
+                    className="tf-button tf-button--small"
+                    disabled={busy !== undefined}
+                    onClick={() => void receive(child, wait)}
+                  >
+                    {busy === stateKey ? '提交中…' : '送达子流程事件'}
+                  </button>
+                </div>
+              )
+            })}
+            {pendingWaits.length === 0 && pendingTasks.length === 0 && !isTerminalRun(child.status) && (
+              <p className="tf-rundrawer__hint">子流程执行中；父流程会在它结束后继续。</p>
+            )}
+          </div>
+        )
+      })}
+    </>
+  )
+}
 
 function RunData({ run }: { run: StudioRun }) {
   const datasets = new Map<string, { node: StudioRun['graph']['nodes'][number]; meta: DatasetMeta }>()

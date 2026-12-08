@@ -1,9 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import type {
-  FormFieldDefinition,
-  StudioTaskDecision,
-  StudioTaskInboxItem,
-} from '../../../shared/studio'
+import { isRecord, type FormFieldDefinition, type StudioTaskDecision, type StudioTaskInboxItem } from '../../../shared/studio'
 import { StudioIcon } from './StudioIcon'
 
 interface TaskInboxProps {
@@ -24,6 +20,10 @@ function initialValues(form: readonly FormFieldDefinition[]): Record<string, str
     values[field.key] = field.type === 'select' ? (field.options?.[0]?.value ?? '') : ''
   }
   return values
+}
+
+function isAgentQuestion(task: StudioTaskInboxItem): boolean {
+  return isRecord(task.payload) && task.payload.kind === 'agent-question'
 }
 
 function formatPayload(value: unknown): { key: string; text: string }[] {
@@ -157,7 +157,9 @@ export function TaskInbox({ tasks, open, onClose, onDecide }: TaskInboxProps) {
                   </span>
                   <span className="tf-inbox-item__body">
                     <span className="tf-inbox-item__title">{task.nodeTitle}</span>
-                    <span className="tf-inbox-item__meta">{task.workflowName}</span>
+                    <span className="tf-inbox-item__meta">
+                      {task.workflowName}{isAgentQuestion(task) ? ' · Agent 提问' : ''}
+                    </span>
                     <span className="tf-inbox-item__time">{age(task.createdAt)}</span>
                   </span>
                 </button>
@@ -168,11 +170,14 @@ export function TaskInbox({ tasks, open, onClose, onDecide }: TaskInboxProps) {
               <div className="tf-inbox__detail">
                 <div className="tf-inbox__detail-head">
                   <div>
-                    <div className="tf-inbox__eyebrow">{selected.mode === 'approval' ? 'Approval' : 'Input task'} · {selected.workflowName}</div>
+                    <div className="tf-inbox__eyebrow">
+                      {isAgentQuestion(selected) ? 'Agent question' : selected.mode === 'approval' ? 'Approval' : 'Input task'}
+                      {' · '}{selected.workflowName}
+                    </div>
                     <h3>{selected.nodeTitle}</h3>
                   </div>
                   <span className={`tf-task-mode tf-task-mode--${selected.mode}`}>
-                    {selected.mode === 'approval' ? '审批' : '填写'}
+                    {isAgentQuestion(selected) ? '回答' : selected.mode === 'approval' ? '审批' : '填写'}
                   </span>
                 </div>
 

@@ -384,11 +384,18 @@
 }
 
 .tf-dialog--settings {
-  width: min(540px, 100%);
+  width: min(620px, 100%);
+  max-height: min(88vh, 860px);
+  overflow-y: auto;
 }
 
 .tf-settings__section {
   padding: 16px 20px 2px;
+}
+
+.tf-settings__section + .tf-settings__section {
+  margin-top: 14px;
+  border-top: 1px solid var(--tf-rule);
 }
 
 .tf-settings__label {
@@ -426,6 +433,283 @@
 .tf-settings__reset:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+.tf-account-label {
+  flex: none;
+  color: var(--tf-muted);
+  font-size: calc(9px * var(--tf-font-scale, 1));
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.tf-account-current {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--tf-rule);
+  background: var(--tf-stone);
+}
+
+.tf-account-avatar,
+.tf-account-row__avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--tf-ink);
+  background: var(--tf-ink);
+  color: var(--tf-paper);
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: calc(16px * var(--tf-font-scale, 1));
+  line-height: 1;
+}
+
+.tf-account-current__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.tf-account-current__title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.tf-account-current__title strong {
+  font-size: calc(15px * var(--tf-font-scale, 1));
+  font-weight: 500;
+}
+
+.tf-account-current__title em,
+.tf-account-row__name em {
+  padding: 1px 5px;
+  border: 1px solid var(--tf-rule);
+  color: var(--tf-muted);
+  font-size: calc(9px * var(--tf-font-scale, 1));
+  font-style: normal;
+  letter-spacing: 0.04em;
+}
+
+.tf-account-current__body p {
+  margin: 3px 0 0;
+  color: var(--tf-muted);
+  font-size: calc(10px * var(--tf-font-scale, 1));
+}
+
+.tf-account-current__badge {
+  flex: none;
+  padding-left: 10px;
+  border-left: 1px solid var(--tf-rule);
+  color: var(--tf-oxblood);
+  font-size: calc(9px * var(--tf-font-scale, 1));
+  letter-spacing: 0.06em;
+}
+
+.tf-account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.tf-account-actions .tf-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tf-account-danger {
+  color: var(--tf-oxblood);
+  border-color: color-mix(in srgb, var(--tf-oxblood) 48%, var(--tf-rule));
+}
+
+.tf-account-danger:hover {
+  border-color: var(--tf-oxblood);
+  color: var(--tf-oxblood);
+}
+
+.tf-account-list {
+  margin-top: 10px;
+  border: 1px solid var(--tf-rule);
+  background: var(--tf-paper);
+}
+
+.tf-account-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+}
+
+.tf-account-row + .tf-account-row {
+  border-top: 1px solid var(--tf-rule);
+}
+
+.tf-account-row.is-current {
+  background: color-mix(in srgb, var(--tf-oxblood) 5%, var(--tf-paper));
+}
+
+.tf-account-row__avatar {
+  width: 28px;
+  height: 28px;
+  border-color: var(--tf-rule-strong);
+  background: var(--tf-paper);
+  color: var(--tf-ink);
+  font-size: calc(12px * var(--tf-font-scale, 1));
+}
+
+.tf-account-row__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.tf-account-row__name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(12px * var(--tf-font-scale, 1));
+}
+
+.tf-account-row__body small {
+  color: var(--tf-muted);
+  font-size: calc(9px * var(--tf-font-scale, 1));
+}
+
+.tf-account-row__state {
+  flex: none;
+  color: var(--tf-oxblood);
+  font-size: calc(9px * var(--tf-font-scale, 1));
+}
+
+.tf-account-row__switch {
+  flex: none;
+  border: 1px solid var(--tf-rule-strong);
+  background: transparent;
+  color: var(--tf-ink);
+  padding: 4px 9px;
+  font: inherit;
+  font-size: calc(10px * var(--tf-font-scale, 1));
+  cursor: pointer;
+}
+
+.tf-account-row__switch:hover {
+  border-color: var(--tf-oxblood);
+  color: var(--tf-oxblood);
+}
+
+.tf-account-row__switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.tf-account-form {
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--tf-rule-strong);
+  background: var(--tf-stone);
+}
+
+.tf-account-form__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tf-account-form__head strong {
+  font-size: calc(12px * var(--tf-font-scale, 1));
+  font-weight: 500;
+}
+
+.tf-account-form__head .tf-icon-button {
+  width: 24px;
+  height: 24px;
+}
+
+.tf-account-form__hint {
+  margin: 6px 0 0;
+  color: var(--tf-muted);
+  font-size: calc(10px * var(--tf-font-scale, 1));
+  line-height: 1.55;
+}
+
+.tf-account-form__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.tf-account-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.tf-account-form__grid .tf-account-field {
+  margin-top: 0;
+}
+
+.tf-account-field > span {
+  color: var(--tf-muted);
+  font-size: calc(10px * var(--tf-font-scale, 1));
+}
+
+.tf-account-field input {
+  width: 100%;
+  border: 1px solid var(--tf-rule);
+  border-radius: 0;
+  background: var(--tf-paper);
+  color: var(--tf-ink);
+  padding: 7px 9px;
+  font: inherit;
+  font-size: calc(12px * var(--tf-font-scale, 1));
+}
+
+.tf-account-field input:focus {
+  outline: 2px solid color-mix(in srgb, var(--tf-oxblood) 26%, transparent);
+  outline-offset: 1px;
+}
+
+.tf-account-form__error {
+  margin: 8px 0 0;
+  color: var(--tf-oxblood);
+  font-size: calc(10px * var(--tf-font-scale, 1));
+  line-height: 1.5;
+}
+
+.tf-account-form__danger {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-left: 2px solid var(--tf-oxblood);
+  background: color-mix(in srgb, var(--tf-oxblood) 7%, var(--tf-paper));
+  color: var(--tf-ink);
+  font-size: calc(10px * var(--tf-font-scale, 1));
+  line-height: 1.55;
+}
+
+.tf-account-form__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.tf-account-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  color: var(--tf-muted);
+  font-size: calc(11px * var(--tf-font-scale, 1));
 }
 
 .tf-font-options {
@@ -497,5 +781,18 @@
 @container tf (max-width: 640px) {
   .tf-font-options {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tf-account-current__badge {
+    display: none;
+  }
+
+  .tf-account-form__grid {
+    grid-template-columns: 1fr;
+  }
+
+  .tf-account-actions .tf-button {
+    flex: 1 1 auto;
+    justify-content: center;
   }
 }

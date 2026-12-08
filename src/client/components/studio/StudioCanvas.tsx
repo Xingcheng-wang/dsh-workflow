@@ -37,6 +37,7 @@ import {
   type StudioRun,
   type StudioWorkflow,
 } from '../../../shared/studio'
+import { STUDIO_ACCOUNT_DEMO_ID } from '../../../shared/studio-account'
 import { StudioIcon } from './StudioIcon'
 import { StudioEdgeLine } from './StudioEdgeLine'
 import {
@@ -49,6 +50,7 @@ interface StudioCanvasProps {
   nodes: readonly StudioNode[]
   edges: readonly StudioEdge[]
   tools: readonly CustomToolDefinition[]
+  accountId?: string
   selectedNodeId?: string
   focusNode?: { id: string; nonce: number }
   layoutNonce: number
@@ -75,6 +77,15 @@ const CATEGORY_COLOR: Record<string, string> = {
   action: '#4f6f63',
 }
 
+const RUN_STATUS_LABEL: Record<string, string> = {
+  running: '运行中',
+  'awaiting-human': '等待人工',
+  'awaiting-event': '等待事件',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+}
+
 interface QuickAddState {
   readonly screenX: number
   readonly screenY: number
@@ -86,7 +97,7 @@ interface QuickAddState {
 
 export function StudioCanvas(props: StudioCanvasProps) {
   const {
-    workflow, nodes, edges, tools, selectedNodeId, focusNode, layoutNonce, run,
+    workflow, nodes, edges, tools, accountId, selectedNodeId, focusNode, layoutNonce, run,
     onSelectNode, onAddNode, onMoveNode, onCommitMove,
     onDeleteNode, onDeleteEdge, onConnect, onRenameNode, onAutoLayout, onToast, onOpenRun,
   } = props
@@ -113,6 +124,33 @@ export function StudioCanvas(props: StudioCanvasProps) {
     },
   })), [nodeDims, nodes, onRenameNode, onSelectNode, run, selectedNodeId])
 
+  const runProgress = useMemo(() => {
+    if (run === undefined) return undefined
+    const entries = run.graph.nodes.map(node => ({ node, state: run.nodes[node.id] }))
+    const done = entries.filter(entry => {
+      const status = entry.state?.status
+      return status === 'succeeded' || status === 'skipped'
+        || status === 'failed' || status === 'cancelled'
+    }).length
+    const active = entries.find(entry => {
+      const status = entry.state?.status
+      return status === 'running' || status === 'awaiting-human' || status === 'awaiting-event'
+    })
+    const focus = active
+      ?? entries.find(entry => entry.state?.status === 'failed')
+      ?? [...entries].reverse().find(entry => entry.state?.status === 'succeeded')
+    return {
+      entries,
+      done,
+      total: entries.length,
+      percent: entries.length === 0 ? 0 : Math.round(done / entries.length * 100),
+      active,
+      focus,
+    }
+  }, [run])
+
+  const activeNodeId = runProgress?.active?.node.id
+
   const flowEdges = useMemo<Edge[]>(() => {
     const labels = new Map<string, string>()
     for (const node of nodes) {
@@ -123,8 +161,11 @@ export function StudioCanvas(props: StudioCanvasProps) {
     }
     return edges.map(edge => {
       const state = run?.edgeStates[edge.id]
-      const active = state === 'delivered' && run?.status === 'running'
-      const done = state === 'delivered' && run?.status !== 'running'
+      const active = state === 'delivered'
+        && run?.status === 'running'
+        && activeNodeId !== undefined
+        && edge.to === activeNodeId
+      const done = state === 'delivered' && !active
       const dead = state === 'dead'
       return {
         id: edge.id,
@@ -135,6 +176,7 @@ export function StudioCanvas(props: StudioCanvasProps) {
         type: 'studio',
         selected: edge.id === selectedEdgeId,
         animated: active,
+        data: { active, done, dead },
         className: `tf-edge${active ? ' tf-edge--active' : ''}${done ? ' tf-edge--done' : ''}${dead ? ' tf-edge--dead' : ''}`,
         label: labels.get(`${edge.from}:${edge.fromPort}`),
         labelShowBg: true,
@@ -150,7 +192,7 @@ export function StudioCanvas(props: StudioCanvasProps) {
               : { stroke: 'var(--tf-edge)', strokeWidth: 1.55, strokeLinecap: 'round' },
       } satisfies Edge
     })
-  }, [edges, nodes, run, selectedEdgeId])
+  }, [activeNodeId, edges, nodes, run, selectedEdgeId])
 
   useEffect(() => {
     if (lastWorkflowRef.current === workflow.id) return
@@ -296,7 +338,11 @@ export function StudioCanvas(props: StudioCanvasProps) {
     setQuickQuery('')
   }
 
-  const allNodeTypes = [...NODE_TYPES, ...tools.map(toolNodeType)]
+  const tradeAllowed = accountId === STUDIO_ACCOUNT_DEMO_ID
+  const allNodeTypes = [
+    ...NODE_TYPES.filter(type => type.trade !== true || tradeAllowed),
+    ...tools.map(toolNodeType),
+  ]
   const quickItems = allNodeTypes.filter(type => type.available !== false
     && (quickQuery.trim() === ''
       || `${type.label} ${type.description}`.toLowerCase().includes(quickQuery.trim().toLowerCase())))
@@ -312,6 +358,47 @@ export function StudioCanvas(props: StudioCanvasProps) {
       onDrop={handleDrop}
       onDoubleClick={handleDoubleClick}
     >
+      {run !== undefined && runProgress !== undefined && (
+        <div
+          className={`tf-canvas-hud is-${run.status}`}
+          role="status"
+          aria-live="polite"
+          onDoubleClick={event => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="tf-canvas-hud__main"
+            title="点击定位当前节点"
+            onClick={() => {
+              const node = runProgress.focus?.node
+              if (node === undefined) {
+                void fitView({ padding: 0.16, duration: 320, maxZoom: 1 })
+                return
+              }
+              void setCenter(node.position.x + 116, node.position.y + 45, {
+                zoom: 0.9,
+                duration: 360,
+              })
+            }}
+          >
+            <span className="tf-canvas-hud__beacon" />
+            <span className="tf-canvas-hud__copy">
+              <em>{RUN_STATUS_LABEL[run.status] ?? run.status}</em>
+              <strong>
+                {runProgress.active?.node.title
+                  ?? (run.status === 'completed' ? '全部节点已完成' : '等待下一步')}
+              </strong>
+            </span>
+            <span className="tf-canvas-hud__count tf-num">
+              {runProgress.done}/{runProgress.total}
+            </span>
+          </button>
+          <div className="tf-canvas-hud__track" aria-hidden="true">
+            <span style={{ width: `${runProgress.percent}%` }} />
+          </div>
+        </div>
+      )}
+
       <ReactFlow
         nodes={flowNodes}
         edges={flowEdges}
